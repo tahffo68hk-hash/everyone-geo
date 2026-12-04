@@ -29,7 +29,8 @@
     "check:fast": "pnpm build:packages && pnpm test:unit",
     "check": "pnpm build:packages && pnpm test:unit && pnpm build:api && pnpm build:worker",
     "check:full": "pnpm check:repo-truth && pnpm build:packages && pnpm test:unit && pnpm build:api && pnpm build:worker && pnpm test:e2e",
-    "check:repo-truth": "node scripts/check-repo-truth.mjs"
+    "check:invariants": "node scripts/check-invariants.mjs && node --test scripts/check-invariants.test.mjs",
+    "check:repo-truth": "node scripts/check-repo-truth.mjs && node scripts/check-invariants.mjs"
   },
   "devDependencies": {
     "typescript": "^5.5.0"
