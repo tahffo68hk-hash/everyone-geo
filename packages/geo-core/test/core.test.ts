@@ -162,6 +162,14 @@ test('context is an exact excerpt from original response', () => {
   const text = '开头 '.repeat(80) + 'ProjectMentor' + ' 后文'.repeat(80);
   const m = analyze(text).mentions[0]; assert.equal(m.context.length, 213); assert.ok(text.includes(m.context));
 });
+test('credential URLs are dropped and do not increase citationCount', () => {
+  const raw = 'See https://user:pass@evil.example/a and https://ok.example/b';
+  const x = analyze(raw, { structuredCitations: [{ url: 'https://user:pass@evil.example/a' }, { url: 'https://ok.example/b' }] });
+  assert.deepEqual(x.citations.map(citation => citation.url), ['https://ok.example/b']);
+  const metrics = aggregateMetrics({ runs: [{ status: 'SUCCEEDED', analysis: x }] });
+  assert.equal(metrics.citationCount, 1);
+  assert.equal(metrics.citationDomainCount, 1);
+});
 test('replaceable judge persists its distinct analysis version', () => {
   const x = analyzeResponse({ rawResponse: 'ProjectMentor', entities }, {
     analysisVersion: 'alternate-v2', judge: () => ({ recommended: false, sentiment: 'neutral' })

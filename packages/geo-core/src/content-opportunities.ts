@@ -218,7 +218,7 @@ export const RECOMMENDATION_TO_OPPORTUNITY: Record<string, RecMapping> = {
 };
 
 /**
- * 在基础映射上做确定性细化（internal heuristic，见 docs/m7-content-opportunities.md）：
+ * 在基础映射上做确定性细化（internal heuristic）：
  *  CITATION_READINESS 覆盖 Query ≥ 6 时建议的「可引用内容中心」偏向大型文档
  *  （DOCUMENTATION，effort HIGH）；否则建议轻量 DATA_REFERENCE。其余类型不变。
  */
