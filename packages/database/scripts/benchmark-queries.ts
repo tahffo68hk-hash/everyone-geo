@@ -6,7 +6,7 @@
  *   - apps/api/test/benchmark.e2e-spec.ts              （验证 24 query seed 精确性）
  *   - docs 生成/审计（可选）
  *
- * 设计原则（详见 docs/m6-benchmark-v1.md）：
+ * 设计原则：
  *   1. 24 条主查询全部为“非品牌”中文自然语言提问 —— 衡量品牌在真实用户
  *      意图下的自然可见度；不在查询里写 ProjectMentor。
  *   2. 6 类意图每类恰好 4 条：tool-discovery / comparison / workflow /
