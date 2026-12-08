@@ -101,6 +101,7 @@ export async function executeMock(input: {
 export type LogRecord = {
   component: 'worker'; taskId?: string; runId?: string; queryId?: string; engineId?: string;
   jobId?: string; attempt?: number; duration?: number; status: string; error?: string;
+  event?: string; sourceQueue?: string; reason?: string;
 };
 export type WorkerLogger = (record: LogRecord) => void;
 export const jsonLogger: WorkerLogger = record => console.log(JSON.stringify(record));

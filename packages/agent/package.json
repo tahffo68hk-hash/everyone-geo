@@ -1,0 +1,21 @@
+{
+  "name": "@geo/agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local GEO brand-visibility agent: tool use, session memory, and a fixed RAG eval",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "eval": "node --import tsx src/cli.ts eval",
+    "loadtest": "node --import tsx src/cli.ts loadtest"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.5.0"
+  }
+}

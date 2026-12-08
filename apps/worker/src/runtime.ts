@@ -2,7 +2,8 @@ import { Worker } from 'bullmq';
 import { prisma } from '@geo/database';
 import {
   createRunQueue, dispatchPendingRuns, reconcileRuns, queueOptions, QUEUE_NAME,
-  createPublicationQueue, PUBLICATION_QUEUE, type RunJob, type RunResult, type PublicationJob,
+  createPublicationQueue, PUBLICATION_QUEUE, createDeadLetterQueue, attachDeadLetterHandler,
+  type RunJob, type RunResult, type PublicationJob,
 } from '@geo/queue';
 import { boundedInteger, createRunProcessor, jsonLogger } from './processor';
 import { createPublicationProcessor } from './publication-processor';
@@ -17,13 +18,17 @@ export async function startWorker() {
   const stalledInterval = boundedInteger(process.env.WORKER_STALLED_INTERVAL_MS, 5000, 1000, 60000);
   const queue = createRunQueue();
   queue.on('error', () => jsonLogger({ component: 'worker', status: 'ERROR', error: 'QUEUE_UNAVAILABLE' }));
+  const deadLetter = createDeadLetterQueue();
+  deadLetter.on('error', () => jsonLogger({ component: 'worker', status: 'ERROR', error: 'DLQ_UNAVAILABLE' }));
   const worker = new Worker<RunJob, RunResult | undefined>(QUEUE_NAME, createRunProcessor(prisma, { timeoutMs, realTimeoutMs }), {
     ...queueOptions('worker'), concurrency, lockDuration, stalledInterval, maxStalledCount: 1,
   });
   worker.on('error', () => jsonLogger({ component: 'worker', status: 'ERROR', error: 'QUEUE_UNAVAILABLE' }));
-  worker.on('failed', job => jsonLogger({
-    component: 'worker', jobId: job?.id, status: 'JOB_FAILED', error: 'EXECUTION_FAILED',
-  }));
+  const logLine = (line: string) => {
+    try { jsonLogger({ ...JSON.parse(line), component: 'worker' }); }
+    catch { jsonLogger({ component: 'worker', status: 'ERROR', error: 'LOG_PARSE' }); }
+  };
+  attachDeadLetterHandler(worker, deadLetter, QUEUE_NAME, logLine);
 
   // 内容发布队列：默认 MockPublicationPublisher；幂等由 executePublication 的 idempotencyKey 保证。
   const publicationQueue = createPublicationQueue();
@@ -32,9 +37,7 @@ export async function startWorker() {
     ...queueOptions('worker'), concurrency: 1, lockDuration, stalledInterval, maxStalledCount: 1,
   });
   publicationWorker.on('error', () => jsonLogger({ component: 'worker', status: 'ERROR', error: 'PUBLICATION_QUEUE_UNAVAILABLE' }));
-  publicationWorker.on('failed', job => jsonLogger({
-    component: 'worker', jobId: job?.id, status: 'PUBLICATION_JOB_FAILED', error: 'PUBLICATION_FAILED',
-  }));
+  attachDeadLetterHandler(publicationWorker, deadLetter, PUBLICATION_QUEUE, logLine);
   let stopping = false;
   let timer: NodeJS.Timeout | undefined;
   let maintenance: Promise<void> = Promise.resolve();
@@ -59,6 +62,7 @@ export async function startWorker() {
       await publicationWorker.close();
       await queue.close();
       await publicationQueue.close();
+      await deadLetter.close();
       await prisma.$disconnect();
       jsonLogger({ component: 'worker', status: 'STOPPED' });
     })();

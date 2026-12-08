@@ -10,6 +10,7 @@ import {
   createOriginProtectionMiddleware,
   createRateLimiterMiddleware,
 } from "./common/security.middleware";
+import { requestLogMiddleware } from "./common/request-log.middleware";
 
 import { ensureEnvLoaded } from "./config/env";
 ensureEnvLoaded();
@@ -28,6 +29,7 @@ async function bootstrap() {
 
   // 1. 安全响应头 (X-Content-Type-Options, X-Frame-Options, HSTS 等)
   app.use(securityHeadersMiddleware);
+  app.use(requestLogMiddleware);
 
   app.use(cookieParser());
 

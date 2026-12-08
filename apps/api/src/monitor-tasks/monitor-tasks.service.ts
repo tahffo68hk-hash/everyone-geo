@@ -1,5 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException, OnModuleDestroy } from '@nestjs/common';
-import { createRunQueue, dispatchPendingRuns } from '@geo/queue';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, OnModuleDestroy } from '@nestjs/common';
+import {
+  createRunQueue, dispatchPendingRuns, decideIdempotentReplay, InvalidIdempotencyKeyError,
+  monitorTaskMetadata, parseIdempotencyKey, payloadHash, canonicalMonitorPayload, readPayloadHash,
+} from '@geo/queue';
 import { enginePresentation, readRealProviderEnv } from '@geo/llm';
 import { PrismaService } from '../prisma.service';
 import { TenantService } from '../common/tenant.service';
@@ -41,8 +44,38 @@ export class MonitorTasksService implements OnModuleDestroy {
     };
   }
 
-  async create(userId: string, dto: CreateMonitorTaskDto) {
+  async create(userId: string, dto: CreateMonitorTaskDto, idempotencyKeyRaw?: string) {
     const started = Date.now();
+    let idempotencyKey: string | undefined;
+    try { idempotencyKey = parseIdempotencyKey(idempotencyKeyRaw); }
+    catch (error) {
+      if (error instanceof InvalidIdempotencyKeyError) {
+        throw new BadRequestException('Idempotency-Key 无效：需要 8–128 位，仅含字母、数字、点、下划线、冒号或连字符');
+      }
+      throw error;
+    }
+    const incomingHash = payloadHash(canonicalMonitorPayload(dto));
+    if (idempotencyKey) {
+      const existing = await this.db.client.monitorTask.findFirst({
+        where: {
+          projectId: dto.projectId,
+          organization: { members: { some: { userId } } },
+          metadata: { path: ['idempotencyKey'], equals: idempotencyKey },
+        },
+        include: { runs: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
+      });
+      if (existing) {
+        const decision = decideIdempotentReplay(readPayloadHash(existing.metadata), incomingHash);
+        if (decision === 'conflict') {
+          throw new ConflictException('相同 Idempotency-Key 已用于不同的监测参数');
+        }
+        console.log(JSON.stringify({
+          event: 'monitor_task_idempotent_replay', taskId: existing.id, status: existing.status,
+          idempotencyKeyPresent: true, duration: Date.now() - started,
+        }));
+        return { ...this.present(existing), idempotencyReplay: true };
+      }
+    }
     const project = await this.tenant.assertUserInProject(userId, dto.projectId);
     // R2 修复（#3）：与 options 一致，以 BenchmarkQuery.enabled && !archived 为"可用"判定。
     const queries = await this.db.client.query.count({ where: { id: { in: dto.queryIds }, projectId: project.id, benchmarkQuery: { is: { enabled: true, archived: false } } } });
@@ -79,16 +112,20 @@ export class MonitorTasksService implements OnModuleDestroy {
         data: {
           organizationId: project.organizationId, projectId: project.id,
           totalRuns: dto.queryIds.length * dto.engineIds.length,
+          metadata: idempotencyKey ? monitorTaskMetadata(idempotencyKey, dto) : undefined,
           runs: { create: dto.queryIds.flatMap(queryId => dto.engineIds.map(engineId => ({ queryId, engineId }))) },
         },
         include: { runs: true },
       });
     });
-    console.log(JSON.stringify({ event: 'monitor_task_created', taskId: task.id, status: task.status, totalRuns: task.totalRuns, duration: Date.now() - started }));
+    console.log(JSON.stringify({
+      event: 'monitor_task_created', taskId: task.id, status: task.status, totalRuns: task.totalRuns,
+      idempotencyKeyPresent: Boolean(idempotencyKey), duration: Date.now() - started,
+    }));
     // Database commit is durable before enqueue. Worker reconciliation repairs
     // process crashes / Redis outages; HTTP never waits for execution or Redis.
     this.kickDispatch();
-    return this.present(task);
+    return { ...this.present(task), idempotencyReplay: false };
   }
 
   async get(userId: string, id: string) {
