@@ -11,6 +11,7 @@ onlyBuiltDependencies:
   - 'argon2'
   - '@parcel/watcher'
   - 'unrs-resolver'
+  - 'onnxruntime-node'
 allowBuilds:
   'msgpackr-extract': false
   '@prisma/client': true
@@ -20,5 +21,7 @@ allowBuilds:
   'argon2': true
   '@parcel/watcher': true
   'unrs-resolver': true
+  'onnxruntime-node': true
+  'sharp': false
+  'protobufjs': false
   '@scarf/scarf': false
-

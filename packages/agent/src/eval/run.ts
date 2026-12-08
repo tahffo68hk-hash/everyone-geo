@@ -1,6 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import { BrandAgent, openSession, type AgentResult } from '../agent';
+import { type EmbeddingBackendName, type EmbeddingInfo, resolveEmbeddingBackend } from '../embeddings';
 import { KnowledgeIndex } from '../index-store';
+import { completeChat } from '../synthesizer';
 import { EVAL_CASES, type EvalCase, type EvalCategory } from './dataset';
 import { mean, percentile, round } from './metrics';
 
@@ -33,9 +35,17 @@ export type CaseResult = {
 
 export type CategoryScore = { cases: number; passed: number; accuracy: number };
 
+export type SynthesisMode = 'extractive' | 'openai-compatible';
+
 export type EvalReport = {
   generatedAt: string;
-  providerMode: 'local-stub';
+  /** `extractive` did not call a chat model. `openai-compatible` graded the model text. */
+  providerMode: SynthesisMode;
+  synthesis: SynthesisMode;
+  embedding: EmbeddingInfo;
+  /** Chat-completion HTTP calls made while grading. Zero on the offline path. */
+  networkCalls: number;
+  indexInitMs: number;
   corpusDocs: number;
   cases: number;
   passed: number;
@@ -54,7 +64,7 @@ export type EvalReport = {
 
 export function explainFailure(reasons: string[], behavior: AgentResult['behavior']): string {
   if (reasons.some(reason => reason.startsWith('behavior')) && behavior === 'abstain') {
-    return 'Retrieval ran, then no sentence cleared the overlap threshold. The local stub does not paraphrase, so unseen wording abstains.';
+    return 'Retrieval ran, then no sentence cleared the overlap threshold. Extractive synthesis does not paraphrase, so unseen wording abstains.';
   }
   if (reasons.some(reason => reason.startsWith('missing'))) {
     return 'A retrieved sentence was returned, but it does not contain the gold span.';
@@ -89,15 +99,46 @@ export function gradeCase(evalCase: EvalCase, actual: AgentResult): { ok: boolea
   return { ok: reasons.length === 0, reasons, recall, precision };
 }
 
-export function runEval(options: { now?: Date; agent?: BrandAgent } = {}): EvalReport {
-  const index = new KnowledgeIndex();
-  const agent = options.agent ?? new BrandAgent(index);
+export async function runEval(options: {
+  now?: Date;
+  agent?: BrandAgent;
+  embedding?: EmbeddingBackendName;
+  synthesis?: SynthesisMode;
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
+  allowNetwork?: boolean;
+} = {}): Promise<EvalReport> {
+  const env = options.env ?? process.env;
+  const synthesis = options.synthesis ?? 'extractive';
+  const initStarted = performance.now();
+  const agent = options.agent ?? await BrandAgent.create({
+    backend: options.embedding ?? resolveEmbeddingBackend(env),
+    env,
+    fetchImpl: options.fetchImpl,
+  });
+  const indexInitMs = performance.now() - initStarted;
+  let networkCalls = 0;
   const results: CaseResult[] = [];
   for (const evalCase of EVAL_CASES) {
     const started = performance.now();
     const session = openSession(agent);
-    for (const turn of evalCase.setup ?? []) session.ask(turn);
-    const actual = session.ask(evalCase.question);
+    for (const turn of evalCase.setup ?? []) await session.ask(turn);
+    let actual = await session.ask(evalCase.question);
+    if (synthesis === 'openai-compatible') {
+      networkCalls += 1;
+      const text = await completeChat({
+        env,
+        question: evalCase.question,
+        passages: passagesFor(agent, actual),
+        allowNetwork: options.allowNetwork === true,
+        fetchImpl: options.fetchImpl,
+      });
+      actual = {
+        ...actual,
+        behavior: looksLikeAbstain(text) ? 'abstain' : 'answer',
+        answer: text,
+      };
+    }
     const latencyMs = performance.now() - started;
     const graded = gradeCase(evalCase, actual);
     results.push({
@@ -120,10 +161,32 @@ export function runEval(options: { now?: Date; agent?: BrandAgent } = {}): EvalR
       },
     });
   }
-  return buildReport(results, index.size, options.now ?? new Date());
+  return buildReport(results, agent, options.now ?? new Date(), { synthesis, networkCalls, indexInitMs });
 }
 
-function buildReport(results: CaseResult[], corpusDocs: number, now: Date): EvalReport {
+function passagesFor(agent: BrandAgent, actual: AgentResult): { id: string; text: string }[] {
+  const docs = actual.retrievedDocIds.flatMap(id => {
+    const doc = agent.knowledge.getById(id);
+    return doc ? [{ id: doc.id, text: doc.text }] : [];
+  });
+  const tools = actual.toolCalls
+    .filter(call => call.name !== 'search_knowledge')
+    .map(call => `${call.name}: ${call.observation}`)
+    .join('\n');
+  if (!tools) return docs;
+  return [...docs, { id: 'tool-observations', text: tools }];
+}
+
+export function looksLikeAbstain(text: string): boolean {
+  return /i don'?t know|i do not know|i don'?t have evidence|no supporting sentence|cannot answer|can'?t answer/i.test(text);
+}
+
+function buildReport(
+  results: CaseResult[],
+  agent: BrandAgent,
+  now: Date,
+  meta: { synthesis: SynthesisMode; networkCalls: number; indexInitMs: number },
+): EvalReport {
   const passed = results.filter(row => row.ok).length;
   const judged = results.filter(row => row.recall !== null);
   const latencies = results.map(row => row.latencyMs);
@@ -141,8 +204,12 @@ function buildReport(results: CaseResult[], corpusDocs: number, now: Date): Eval
   const withTools = results.filter(row => row.actual.tools.length > 0).length;
   return {
     generatedAt: now.toISOString(),
-    providerMode: 'local-stub',
-    corpusDocs,
+    providerMode: meta.synthesis,
+    synthesis: meta.synthesis,
+    embedding: agent.embedding,
+    networkCalls: meta.networkCalls,
+    indexInitMs: round(meta.indexInitMs, 1),
+    corpusDocs: agent.knowledge.size,
     cases: results.length,
     passed,
     accuracy: round(passed / results.length),
@@ -173,7 +240,12 @@ export function assertEvalFloors(report: EvalReport, floors = EVAL_FLOORS): stri
   if (report.retrieval.meanRecall < floors.meanRecall) {
     problems.push(`mean recall ${report.retrieval.meanRecall} < ${floors.meanRecall}`);
   }
-  if (report.failures.length < floors.minFailures) problems.push(`failures ${report.failures.length} < ${floors.minFailures}`);
+  if (report.synthesis !== 'openai-compatible' && report.failures.length < floors.minFailures) {
+    problems.push(`failures ${report.failures.length} < ${floors.minFailures}`);
+  }
+  if (report.synthesis === 'extractive' && report.networkCalls !== 0) {
+    problems.push(`extractive path made ${report.networkCalls} network calls`);
+  }
   return problems;
 }
 
@@ -182,7 +254,11 @@ export function formatEvalMarkdown(report: EvalReport): string {
     '# Brand visibility agent eval',
     '',
     `Generated: ${report.generatedAt}`,
-    `Provider mode: ${report.providerMode} (hashing-trick embeddings, no network)`,
+    `Provider mode: ${report.providerMode}`,
+    `Synthesis: ${report.synthesis} (${report.synthesis === 'extractive' ? 'no chat model was called' : 'answer text came from a chat completion'})`,
+    `Embedding: ${report.embedding.backend} (${report.embedding.model}, ${report.embedding.dims} dimensions)`,
+    `Chat-completion calls: ${report.networkCalls}`,
+    `Index init: ${report.indexInitMs} ms`,
     `Corpus documents: ${report.corpusDocs}`,
     '',
     '## Summary',
@@ -224,8 +300,10 @@ export function formatEvalMarkdown(report: EvalReport): string {
   }
   lines.push('## How to read this', '');
   lines.push('- Accuracy is exact gold-span and behavior match, not a model judge.');
-  lines.push('- `hard` items are paraphrases outside the corpus vocabulary. Misses there are expected for this stub and are the failure analysis.');
-  lines.push('- Fact, definition, memory, compare, tool, and abstain should stay green. A drop there is a regression.');
+  lines.push('- `extractive` copies a retrieved sentence or a tool template. It does not call an LLM, even if ENABLE_REAL_PROVIDERS is set. Opt in with `eval --llm`.');
+  lines.push('- Embedding cosine is hybridized with BM25. `minilm` is local ONNX. `hash` is the hashing-trick baseline. `openai` is the only paid embedding backend.');
+  lines.push('- `hard` items are paraphrases. Extractive synthesis can still miss them when no retrieved sentence contains the gold span.');
+  lines.push('- Fact, definition, memory, compare, tool, and abstain should stay green on the extractive path. A drop there is a regression.');
   lines.push('');
   return lines.join('\n');
 }

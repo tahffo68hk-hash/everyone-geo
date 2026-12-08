@@ -1,11 +1,14 @@
 # @geo/agent
 
-Local brand-visibility agent (tools, session memory, hybrid retrieval) and a fixed 43-question eval. No paid API on the default path.
+Local GEO brand-visibility agent: tools, session memory, hybrid retrieval, and a fixed 43-question eval.
 
-How to run the eval and read the report: [docs/agent-rag/README.md](../../docs/agent-rag/README.md).
+Default retrieval is local ONNX **all-MiniLM-L6-v2** (`Xenova/all-MiniLM-L6-v2`) plus BM25. The hashing-trick index remains `--embedding hash`. The graded answer is extractive unless you pass `--llm`. That flag does not call a provider unless `ENABLE_REAL_PROVIDERS=true`, `AGENT_SYNTHESIZER=openai-compatible`, and `AGENT_API_KEY` are set.
+
+How to read the two paths: [docs/agent-rag/README.md](../../docs/agent-rag/README.md). Nest and database load: [docs/reliability/LOAD_TEST.md](../../docs/reliability/LOAD_TEST.md).
 
 ```bash
 pnpm --filter @geo/agent test
 pnpm --filter @geo/agent eval -- --check
+pnpm --filter @geo/agent eval -- --embedding hash --check
 pnpm --filter @geo/agent loadtest
 ```

@@ -38,4 +38,7 @@ Limit: the lookup is read-then-insert. Two requests with the same key in the sam
 
 ## Load
 
-Measured numbers and the command: [LOAD_TEST.md](LOAD_TEST.md).
+Two separate measurements live in [LOAD_TEST.md](LOAD_TEST.md).
+
+- `pnpm loadtest:agent` is the hashing-trick answer loop in one Node process. It does not start Nest or Postgres.
+- `pnpm loadtest:api` starts the NestJS API and times `GET /health/stack` against Docker Compose Postgres and Redis (`organization.count()` and `PING`).

@@ -32,9 +32,27 @@ type ScoredSentence = { docId: string; sentence: string; overlap: number; rank: 
  * It refuses when no retrieved sentence overlaps the question enough.
  */
 export class BrandAgent {
-  constructor(private readonly index = new KnowledgeIndex()) {}
+  constructor(private readonly index: KnowledgeIndex) {}
 
-  answer(question: string, memory: MemoryState = { focusBrand: null }): AgentResult {
+  /** Local MiniLM index unless `backend` says otherwise. This is the eval default. */
+  static async create(options?: Parameters<typeof KnowledgeIndex.create>[0]): Promise<BrandAgent> {
+    return new BrandAgent(await KnowledgeIndex.create(options));
+  }
+
+  /** Hashing-trick index. No model download. The in-process load test uses this. */
+  static hash(index = KnowledgeIndex.hash()): BrandAgent {
+    return new BrandAgent(index);
+  }
+
+  get embedding() {
+    return this.index.embedding;
+  }
+
+  get knowledge(): KnowledgeIndex {
+    return this.index;
+  }
+
+  async answer(question: string, memory: MemoryState = { focusBrand: null }): Promise<AgentResult> {
     const toolCalls: ToolCallRecord[] = [];
     const rewritten = rewriteWithMemory(question, memory);
     const brand = detectBrand(rewritten) ?? memory.focusBrand;
@@ -54,16 +72,19 @@ export class BrandAgent {
     }
 
     const wide = needsWideRetrieval(rewritten);
-    let hits = this.index.search(rewritten, wide ? 8 : 4);
+    let hits = await this.index.search(rewritten, wide ? 8 : 4);
     toolCalls.push(searchCall(rewritten, hits));
     if (!wide && (hits[0]?.score ?? 0) < 0.2) {
       const expanded = `${rewritten} ${brand ?? 'Lumenote visibility share of voice'}`.trim();
-      hits = this.index.search(expanded, 4);
-      toolCalls.push(searchCall(expanded, hits));
+      const extra = await this.index.search(expanded, 4);
+      // The hashing-trick baseline replaces the weak hit list. A real embedding
+      // keeps the original semantic hits and adds the lexical expansion.
+      hits = this.embedding.backend === 'hash' ? extra : mergeHits(hits, extra);
+      toolCalls.push(searchCall(expanded, extra));
     }
     const metric = metricOf(rewritten);
     if (isPercentageGap(rewritten) && metric) {
-      const probe = this.index.search(`Lumenote ${metric} percent`, 4);
+      const probe = await this.index.search(`Lumenote ${metric} percent`, 4);
       hits = mergeHits(hits, probe);
       toolCalls.push(searchCall(`Lumenote ${metric} percent`, probe));
     }
@@ -134,11 +155,11 @@ export class BrandAgent {
   }
 }
 
-export function openSession(agent = new BrandAgent()) {
+export function openSession(agent: BrandAgent) {
   let memory: MemoryState = { focusBrand: null };
   return {
-    ask(question: string): AgentResult {
-      const result = agent.answer(question, memory);
+    async ask(question: string): Promise<AgentResult> {
+      const result = await agent.answer(question, memory);
       memory = result.memory;
       return result;
     },

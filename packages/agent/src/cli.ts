@@ -1,15 +1,33 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { BrandAgent } from './agent';
-import { KnowledgeIndex } from './index-store';
+import { resolveEmbeddingBackend, type EmbeddingBackendName } from './embeddings';
 import { assertEvalFloors, formatEvalMarkdown, runEval } from './eval/run';
 import { formatLoadMarkdown, runLoadTest } from './loadtest';
-import { buildChatRequest, completeChat } from './synthesizer';
+import { buildChatRequest, completeChat, resolveSynthesizerMode } from './synthesizer';
 
 async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
   if (command === 'eval') {
-    const report = runEval();
+    const embedding = embeddingFlag(args);
+    const llm = args.includes('--llm');
+    if (llm) {
+      const missing = llmPreflight(process.env);
+      if (missing.length) {
+        process.stderr.write(
+          `LLM eval refused (${missing.join(', ')}). No provider was called and no report was written.\n`
+          + 'Required: ENABLE_REAL_PROVIDERS=true, AGENT_SYNTHESIZER=openai-compatible, AGENT_API_KEY.\n'
+          + 'The offline extractive eval is: pnpm --filter @geo/agent eval -- --check\n',
+        );
+        process.exitCode = 1;
+        return;
+      }
+    }
+    const report = await runEval({
+      embedding,
+      synthesis: llm ? 'openai-compatible' : 'extractive',
+      allowNetwork: llm,
+    });
     const markdown = formatEvalMarkdown(report);
     process.stdout.write(markdown);
     const out = flagValue(args, '--out');
@@ -38,19 +56,35 @@ async function main(): Promise<void> {
   }
   if (command === 'live') {
     const question = flagValue(args, '--question') || 'What was Lumenote visibility in the May 2026 mock monitor?';
-    const local = new BrandAgent().answer(question);
+    const agent = await BrandAgent.create({ backend: embeddingFlag(args) });
+    const local = await agent.answer(question);
     const passages = local.citations.flatMap(id => {
-      const doc = new KnowledgeIndex().getById(id);
+      const doc = agent.knowledge.getById(id);
       return doc ? [{ id: doc.id, text: doc.text }] : [];
     });
     const request = buildChatRequest({ question, passages });
     process.stderr.write(`Live request would POST ${request.url} (authorization header not printed).\n`);
     const text = await completeChat({ question, passages, allowNetwork: true });
-    process.stdout.write(`${JSON.stringify({ local: local.answer, live: text }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ local: local.answer, live: text, embedding: agent.embedding }, null, 2)}\n`);
     return;
   }
-  process.stderr.write('Usage: cli.ts eval [--check] [--out file] | loadtest [--duration ms] [--concurrency n] | live [--question text]\n');
+  process.stderr.write('Usage: cli.ts eval [--check] [--llm] [--embedding minilm|hash|openai] [--out file] | loadtest [--duration ms] [--concurrency n] | live [--question text]\n');
   process.exitCode = 1;
+}
+
+function llmPreflight(env: NodeJS.ProcessEnv): string[] {
+  const missing: string[] = [];
+  if (env.ENABLE_REAL_PROVIDERS !== 'true') missing.push('ENABLE_REAL_PROVIDERS');
+  if (env.AGENT_SYNTHESIZER !== 'openai-compatible') missing.push('AGENT_SYNTHESIZER');
+  if (!env.AGENT_API_KEY?.trim()) missing.push('AGENT_API_KEY');
+  if (resolveSynthesizerMode(env) !== 'openai-compatible' && missing.length === 0) missing.push('AGENT_SYNTHESIZER');
+  return missing;
+}
+
+function embeddingFlag(args: string[]): EmbeddingBackendName | undefined {
+  const raw = flagValue(args, '--embedding');
+  if (!raw) return undefined;
+  return resolveEmbeddingBackend({ EMBEDDING_BACKEND: raw });
 }
 
 function flagValue(args: string[], flag: string): string | undefined {

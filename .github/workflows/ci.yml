@@ -43,6 +43,10 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - uses: actions/cache@v4
+        with:
+          path: packages/agent/.cache
+          key: minilm-l6-v2-q8-${{ runner.os }}-v1
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @geo/database exec prisma generate
       - run: pnpm --filter @geo/database exec prisma migrate deploy
