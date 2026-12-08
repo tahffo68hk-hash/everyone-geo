@@ -1,0 +1,171 @@
+{
+  "generatedAt": "2026-12-08T07:08:40.868Z",
+  "providerMode": "local-stub",
+  "corpusDocs": 22,
+  "cases": 43,
+  "passed": 38,
+  "accuracy": 0.8837,
+  "retrieval": {
+    "judgedCases": 39,
+    "meanRecall": 0.9231,
+    "meanPrecision": 0.6955
+  },
+  "toolCallRate": 1,
+  "latencyMs": {
+    "mean": 0.319,
+    "p50": 0.075,
+    "p95": 0.861,
+    "max": 5.763
+  },
+  "byCategory": {
+    "fact": {
+      "cases": 23,
+      "passed": 23,
+      "accuracy": 1
+    },
+    "definition": {
+      "cases": 5,
+      "passed": 5,
+      "accuracy": 1
+    },
+    "memory": {
+      "cases": 3,
+      "passed": 3,
+      "accuracy": 1
+    },
+    "compare": {
+      "cases": 1,
+      "passed": 1,
+      "accuracy": 1
+    },
+    "tool": {
+      "cases": 2,
+      "passed": 2,
+      "accuracy": 1
+    },
+    "abstain": {
+      "cases": 4,
+      "passed": 4,
+      "accuracy": 1
+    },
+    "hard": {
+      "cases": 5,
+      "passed": 0,
+      "accuracy": 0
+    }
+  },
+  "failures": [
+    {
+      "id": "hard-trailing",
+      "category": "hard",
+      "question": "Which option is trailing the category leader?",
+      "reasons": [
+        "behavior: expected answer, got abstain",
+        "missing: 62 percent"
+      ],
+      "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. The local stub does not paraphrase, so unseen wording abstains.",
+      "actual": {
+        "behavior": "abstain",
+        "answer": "I don't have evidence in the knowledge base for that.",
+        "citations": [],
+        "retrievedDocIds": [
+          "lumenote-overview"
+        ],
+        "tools": [
+          "search_knowledge"
+        ]
+      }
+    },
+    {
+      "id": "hard-dominant",
+      "category": "hard",
+      "question": "How dominant is the rival relative to the monitored brand?",
+      "reasons": [
+        "missing: 41 percent"
+      ],
+      "analysis": "A retrieved sentence was returned, but it does not contain the gold span.",
+      "actual": {
+        "behavior": "answer",
+        "answer": "The monitored brand name is Lumenote.",
+        "citations": [
+          "lumenote-overview"
+        ],
+        "retrievedDocIds": [
+          "lumenote-overview"
+        ],
+        "tools": [
+          "search_knowledge"
+        ]
+      }
+    },
+    {
+      "id": "hard-perception",
+      "category": "hard",
+      "question": "Is the export story hurting perception?",
+      "reasons": [
+        "behavior: expected answer, got abstain",
+        "missing: 4 negative mentions"
+      ],
+      "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. The local stub does not paraphrase, so unseen wording abstains.",
+      "actual": {
+        "behavior": "abstain",
+        "answer": "I don't have evidence in the knowledge base for that.",
+        "citations": [],
+        "retrievedDocIds": [
+          "lumenote-export",
+          "lumenote-sentiment"
+        ],
+        "tools": [
+          "search_knowledge"
+        ]
+      }
+    },
+    {
+      "id": "hard-zh-paraphrase",
+      "category": "hard",
+      "question": "这家笔记厂商口碑怎么样？",
+      "reasons": [
+        "behavior: expected answer, got abstain",
+        "missing: 62%"
+      ],
+      "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. The local stub does not paraphrase, so unseen wording abstains.",
+      "actual": {
+        "behavior": "abstain",
+        "answer": "I don't have evidence in the knowledge base for that.",
+        "citations": [],
+        "retrievedDocIds": [
+          "lumenote-sov",
+          "def-sov"
+        ],
+        "tools": [
+          "search_knowledge",
+          "search_knowledge"
+        ]
+      }
+    },
+    {
+      "id": "hard-mindshare",
+      "category": "hard",
+      "question": "What is the mindshare gap?",
+      "reasons": [
+        "behavior: expected answer, got abstain",
+        "missing: 13 percentage points"
+      ],
+      "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. The local stub does not paraphrase, so unseen wording abstains.",
+      "actual": {
+        "behavior": "abstain",
+        "answer": "I don't have evidence in the knowledge base for that.",
+        "citations": [],
+        "retrievedDocIds": [
+          "lumenote-sov",
+          "def-sov",
+          "def-visibility"
+        ],
+        "tools": [
+          "search_knowledge",
+          "search_knowledge"
+        ]
+      }
+    }
+  ]
+}

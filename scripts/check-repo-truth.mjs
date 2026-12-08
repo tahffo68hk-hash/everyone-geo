@@ -23,6 +23,7 @@ const workspacePackages = [
   ['packages/geo-core', '@geo/core'],
   ['packages/llm', '@geo/llm'],
   ['packages/queue', '@geo/queue'],
+  ['packages/agent', '@geo/agent'],
   ['apps/api', '@geolens/api'],
   ['apps/web', '@geolens/web'],
   ['apps/worker', '@geolens/worker'],

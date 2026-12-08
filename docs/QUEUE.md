@@ -93,4 +93,14 @@ Worker 结构化 JSON 日志必须带：`taskId/runId/queryId/engineId/jobId/att
 ## 11. 已知注意点
 
 - `apps/worker/e2e/acceptance.mts` 顶层带 geo_test guard，且开头幂等清理历史 `acc-` fixture（防中断残留干扰 dispatch 计数）。
-- Worker 集成测试进程退出纪律：全程单 Queue，after 逆序清理 + finally close/disconnect；不要在测试里 `process.exit()` 掩盖残留 handle。
+- Worker 集成测试进程退出纪律：全程单 Queue，after 逆序清理 + finally close/disconnect；不要在测试里 `process.exit()` 掩盖残留 handle。`startWorker` 还会打开 `dead-letter` 队列，`close()` 会关掉它。
+
+## 12. Dead letter（monitor-runs 与 content-publications）
+
+终态失败会再写一条 `dead-letter` 队列记录，不替代上面的退避重试。
+
+- 可重试（`attemptsMade < attempts` 且不是 `UnrecoverableError`）只打 `job_retry_scheduled`，不入死信。
+- 次数耗尽或 `UnrecoverableError`：`jobId = dlq-{sourceQueue}-{sourceJobId}`，重复的 `failed` 事件不会插入第二条。
+- Payload 带 `sourceQueue`、`runId` 或 `publicationId`、`errorCode`、`attemptsMade`、`reason`、`failedAt`。
+- 接入点：`apps/worker/src/runtime.ts`。判定与单测：`packages/queue/src/dead-letter.ts`、`packages/queue/test/dead-letter.test.ts`。
+- 说明与负荷数字：`docs/reliability/README.md`。

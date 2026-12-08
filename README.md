@@ -83,7 +83,15 @@ pnpm typecheck
 pnpm lint
 ```
 
-CI runs `pnpm typecheck` and `pnpm lint` with no `|| true`. Typecheck is `tsc --noEmit` in each package. Root `pnpm lint` runs `next lint` in `apps/web` (`next/core-web-vitals`).
+CI runs `pnpm test:unit`, the brand-visibility eval (`pnpm --filter @geo/agent eval -- --check`), `pnpm typecheck`, and `pnpm lint` with no `|| true`. Typecheck is `tsc --noEmit` in each package. Root `pnpm lint` runs `next lint` in `apps/web` (`next/core-web-vitals`).
+
+### Interview slices
+
+| Slice | Run | Read |
+| --- | --- | --- |
+| Agent / RAG eval (43 questions, local embeddings, no paid API) | `pnpm eval:agent` | [docs/agent-rag/README.md](docs/agent-rag/README.md) |
+| Dead letter, monitor-task idempotency, JSON access logs, load numbers | `pnpm loadtest:agent` | [docs/reliability/README.md](docs/reliability/README.md) |
+| Test cases, defect template, regression checklist | the commands in the checklist | [docs/testing/regression-checklist.md](docs/testing/regression-checklist.md) |
 
 ## Docs
 

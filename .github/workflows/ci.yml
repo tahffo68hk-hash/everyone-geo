@@ -48,6 +48,8 @@ jobs:
       - run: pnpm --filter @geo/database exec prisma migrate deploy
       - run: pnpm build:packages
       - run: pnpm test:unit
+      - name: agent eval
+        run: pnpm --filter @geo/agent eval -- --check
       - name: typecheck
         run: pnpm typecheck
       - name: lint
