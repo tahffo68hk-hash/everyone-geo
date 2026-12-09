@@ -89,8 +89,9 @@ CI runs `pnpm test:unit`, the brand-visibility eval (`pnpm --filter @geo/agent e
 
 | Slice | Run | Read |
 | --- | --- | --- |
-| Agent / RAG eval (43 questions, local embeddings, no paid API) | `pnpm eval:agent` | [docs/agent-rag/README.md](docs/agent-rag/README.md) |
-| Dead letter, monitor-task idempotency, JSON access logs, load numbers | `pnpm loadtest:agent` | [docs/reliability/README.md](docs/reliability/README.md) |
+| Agent / RAG eval, offline extractive path (43 questions, local MiniLM, no chat model) | `pnpm eval:agent` | [docs/agent-rag/README.md](docs/agent-rag/README.md) |
+| Same eval with a real chat model | `eval --llm` plus `ENABLE_REAL_PROVIDERS` (not CI) | [docs/agent-rag/README.md](docs/agent-rag/README.md) |
+| Dead letter, idempotency, JSON logs, Nest+Postgres load | `pnpm loadtest:api` | [docs/reliability/LOAD_TEST.md](docs/reliability/LOAD_TEST.md) |
 | Test cases, defect template, regression checklist | the commands in the checklist | [docs/testing/regression-checklist.md](docs/testing/regression-checklist.md) |
 
 ## Docs

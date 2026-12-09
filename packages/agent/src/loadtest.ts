@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { BrandAgent } from './agent';
 import { mean, percentile, round } from './eval/metrics';
+import { KnowledgeIndex } from './index-store';
 
 const QUESTION = 'What was Lumenote visibility in the May 2026 mock monitor?';
 
@@ -16,6 +17,8 @@ export type LoadSample = {
 export type LoadReport = {
   question: string;
   concurrency: number;
+  embedding: 'hash';
+  stack: 'in-process-and-node-http';
   inProcess: LoadSample;
   http: LoadSample;
 };
@@ -23,19 +26,26 @@ export type LoadReport = {
 export async function runLoadTest(options: { durationMs?: number; concurrency?: number } = {}): Promise<LoadReport> {
   const durationMs = options.durationMs ?? 2000;
   const concurrency = options.concurrency ?? 8;
-  const agent = new BrandAgent();
-  const inProcess = measureInProcess(agent, durationMs);
+  const agent = BrandAgent.hash(KnowledgeIndex.hash());
+  const inProcess = await measureInProcess(agent, durationMs);
   const http = await measureHttp(agent, durationMs, concurrency);
-  return { question: QUESTION, concurrency, inProcess, http };
+  return {
+    question: QUESTION,
+    concurrency,
+    embedding: 'hash',
+    stack: 'in-process-and-node-http',
+    inProcess,
+    http,
+  };
 }
 
-function measureInProcess(agent: BrandAgent, durationMs: number): LoadSample {
+async function measureInProcess(agent: BrandAgent, durationMs: number): Promise<LoadSample> {
   const samples: number[] = [];
   const started = performance.now();
   const deadline = started + durationMs;
   while (performance.now() < deadline) {
     const t0 = performance.now();
-    const result = agent.answer(QUESTION);
+    const result = await agent.answer(QUESTION);
     if (result.behavior !== 'answer') throw new Error('LOAD_UNEXPECTED_ABSTAIN');
     samples.push(performance.now() - t0);
   }
@@ -46,14 +56,13 @@ async function measureHttp(agent: BrandAgent, durationMs: number, concurrency: n
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const question = url.searchParams.get('q') || QUESTION;
-    try {
-      const result = agent.answer(question);
+    void agent.answer(question).then(result => {
       const body = JSON.stringify({ behavior: result.behavior, citations: result.citations });
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(body);
-    } catch {
-      res.writeHead(500).end('error');
-    }
+    }).catch(() => {
+      if (!res.headersSent) res.writeHead(500).end('error');
+    });
   });
   const port = await listen(server);
   const samples: number[] = [];
@@ -128,7 +137,7 @@ export function formatLoadMarkdown(report: LoadReport): string {
     row('In-process `answer()`', report.inProcess),
     row('HTTP `GET /agent/answer`', report.http),
     '',
-    'Single Node process. The HTTP handler calls the same synchronous agent, so concurrency shares one event loop.',
+    'This harness is the hashing-trick agent inside one Node process. It is not the NestJS API and it does not touch Postgres. Nest + database numbers: `pnpm loadtest:api` and docs/reliability/LOAD_TEST.md.',
     '',
   ].join('\n');
 }

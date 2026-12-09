@@ -1,21 +1,29 @@
 {
-  "generatedAt": "2026-12-08T07:08:40.868Z",
-  "providerMode": "local-stub",
+  "generatedAt": "2026-12-08T14:53:11.087Z",
+  "providerMode": "extractive",
+  "synthesis": "extractive",
+  "embedding": {
+    "backend": "minilm",
+    "model": "Xenova/all-MiniLM-L6-v2",
+    "dims": 384
+  },
+  "networkCalls": 0,
+  "indexInitMs": 343.2,
   "corpusDocs": 22,
   "cases": 43,
   "passed": 38,
   "accuracy": 0.8837,
   "retrieval": {
     "judgedCases": 39,
-    "meanRecall": 0.9231,
-    "meanPrecision": 0.6955
+    "meanRecall": 0.9487,
+    "meanPrecision": 0.7041
   },
   "toolCallRate": 1,
   "latencyMs": {
-    "mean": 0.319,
-    "p50": 0.075,
-    "p95": 0.861,
-    "max": 5.763
+    "mean": 2.563,
+    "p50": 1.669,
+    "p95": 6.686,
+    "max": 9.373
   },
   "byCategory": {
     "fact": {
@@ -59,11 +67,24 @@
       "id": "hard-trailing",
       "category": "hard",
       "question": "Which option is trailing the category leader?",
+      "ok": false,
       "reasons": [
         "behavior: expected answer, got abstain",
         "missing: 62 percent"
       ],
-      "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. The local stub does not paraphrase, so unseen wording abstains.",
+      "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. Extractive synthesis does not paraphrase, so unseen wording abstains.",
+      "recall": 0,
+      "precision": 0,
+      "latencyMs": 1.354,
+      "expected": {
+        "behavior": "answer",
+        "mustInclude": [
+          "62 percent"
+        ],
+        "relevantDocIds": [
+          "lumenote-visibility"
+        ]
+      },
       "actual": {
         "behavior": "abstain",
         "answer": "I don't have evidence in the knowledge base for that.",
@@ -80,10 +101,23 @@
       "id": "hard-dominant",
       "category": "hard",
       "question": "How dominant is the rival relative to the monitored brand?",
+      "ok": false,
       "reasons": [
         "missing: 41 percent"
       ],
       "analysis": "A retrieved sentence was returned, but it does not contain the gold span.",
+      "recall": 0,
+      "precision": 0,
+      "latencyMs": 1.472,
+      "expected": {
+        "behavior": "answer",
+        "mustInclude": [
+          "41 percent"
+        ],
+        "relevantDocIds": [
+          "lumenote-sov"
+        ]
+      },
       "actual": {
         "behavior": "answer",
         "answer": "The monitored brand name is Lumenote.",
@@ -102,11 +136,24 @@
       "id": "hard-perception",
       "category": "hard",
       "question": "Is the export story hurting perception?",
+      "ok": false,
       "reasons": [
         "behavior: expected answer, got abstain",
         "missing: 4 negative mentions"
       ],
-      "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. The local stub does not paraphrase, so unseen wording abstains.",
+      "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. Extractive synthesis does not paraphrase, so unseen wording abstains.",
+      "recall": 1,
+      "precision": 0.5,
+      "latencyMs": 1.31,
+      "expected": {
+        "behavior": "answer",
+        "mustInclude": [
+          "4 negative mentions"
+        ],
+        "relevantDocIds": [
+          "lumenote-sentiment"
+        ]
+      },
       "actual": {
         "behavior": "abstain",
         "answer": "I don't have evidence in the knowledge base for that.",
@@ -124,18 +171,33 @@
       "id": "hard-zh-paraphrase",
       "category": "hard",
       "question": "这家笔记厂商口碑怎么样？",
+      "ok": false,
       "reasons": [
         "behavior: expected answer, got abstain",
         "missing: 62%"
       ],
-      "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. The local stub does not paraphrase, so unseen wording abstains.",
+      "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. Extractive synthesis does not paraphrase, so unseen wording abstains.",
+      "recall": 1,
+      "precision": 0.25,
+      "latencyMs": 3.587,
+      "expected": {
+        "behavior": "answer",
+        "mustInclude": [
+          "62%"
+        ],
+        "relevantDocIds": [
+          "lumenote-visibility-zh"
+        ]
+      },
       "actual": {
         "behavior": "abstain",
         "answer": "I don't have evidence in the knowledge base for that.",
         "citations": [],
         "retrievedDocIds": [
+          "lumenote-visibility-zh",
           "lumenote-sov",
-          "def-sov"
+          "def-sov",
+          "lumenote-visibility"
         ],
         "tools": [
           "search_knowledge",
@@ -147,19 +209,33 @@
       "id": "hard-mindshare",
       "category": "hard",
       "question": "What is the mindshare gap?",
+      "ok": false,
       "reasons": [
         "behavior: expected answer, got abstain",
         "missing: 13 percentage points"
       ],
-      "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. The local stub does not paraphrase, so unseen wording abstains.",
+      "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. Extractive synthesis does not paraphrase, so unseen wording abstains.",
+      "recall": 1,
+      "precision": 0.25,
+      "latencyMs": 6.284,
+      "expected": {
+        "behavior": "answer",
+        "mustInclude": [
+          "13 percentage points"
+        ],
+        "relevantDocIds": [
+          "lumenote-sov"
+        ]
+      },
       "actual": {
         "behavior": "abstain",
         "answer": "I don't have evidence in the knowledge base for that.",
         "citations": [],
         "retrievedDocIds": [
+          "northstar-visibility",
           "lumenote-sov",
-          "def-sov",
-          "def-visibility"
+          "workflow",
+          "northstar-overview"
         ],
         "tools": [
           "search_knowledge",

@@ -15,8 +15,9 @@ export type ChatRequest = {
 };
 
 /**
- * Builds one chat-completions request. The graded eval never calls this.
- * `--live` is the only caller, and it still requires ENABLE_REAL_PROVIDERS plus a key.
+ * Builds one chat-completions request.
+ * The default graded eval does not call this. `cli.ts eval --llm` and `cli.ts live` do,
+ * and both still require ENABLE_REAL_PROVIDERS, AGENT_SYNTHESIZER, and AGENT_API_KEY.
  */
 export function buildChatRequest(input: {
   env?: NodeJS.ProcessEnv;

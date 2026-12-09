@@ -1,5 +1,6 @@
 import { CORPUS, type CorpusDoc } from './corpus';
-import { contentTokens, cosine, embed, tokens } from './text';
+import { createEmbedder, type EmbeddingBackendName, type EmbeddingInfo, type Embedder } from './embeddings';
+import { contentTokens, cosine, embed as hashEmbed, tokens } from './text';
 
 export type SearchHit = {
   doc: CorpusDoc;
@@ -10,6 +11,7 @@ export type SearchHit = {
 
 const BM25_K1 = 1.2;
 const BM25_B = 0.75;
+const HASH_MODEL = 'fnv1a-hashing-trick-128';
 
 type DocStats = {
   doc: CorpusDoc;
@@ -19,44 +21,73 @@ type DocStats = {
 };
 
 /**
- * In-memory hybrid index: hashing-trick cosine + BM25 over the fixed corpus.
- * This is the default vector store. It does not call an embedding API.
+ * In-memory hybrid index: embedding cosine + BM25.
+ * `KnowledgeIndex.create()` loads local all-MiniLM-L6-v2 unless another backend is named.
+ * `KnowledgeIndex.hash()` is the hashing-trick baseline and does not download a model.
+ * Backend `openai` is the only path that calls a paid embedding API, and only when enabled.
  */
 export class KnowledgeIndex {
-  private readonly stats: DocStats[];
-  private readonly df = new Map<string, number>();
-  private readonly avgLength: number;
+  private constructor(
+    private readonly stats: DocStats[],
+    private readonly embedder: Embedder,
+    private readonly df: Map<string, number>,
+    private readonly avgLength: number,
+  ) {}
 
-  constructor(docs: CorpusDoc[] = CORPUS) {
-    this.stats = docs.map(doc => {
-      const list = tokens(doc.title + '\n' + doc.text);
+  static async create(options: {
+    docs?: CorpusDoc[];
+    backend?: EmbeddingBackendName;
+    env?: NodeJS.ProcessEnv;
+    fetchImpl?: typeof fetch;
+    embedder?: Embedder;
+  } = {}): Promise<KnowledgeIndex> {
+    const docs = options.docs ?? CORPUS;
+    const embedder = options.embedder ?? await createEmbedder(options);
+    const vectors = await embedder.embedMany(docs.map(docText));
+    return KnowledgeIndex.fromVectors(docs, embedder, vectors);
+  }
+
+  /** Synchronous hashing-trick index for the lexical baseline and the in-process load microbenchmark. */
+  static hash(docs: CorpusDoc[] = CORPUS): KnowledgeIndex {
+    const embedder = hashEmbedder();
+    return KnowledgeIndex.fromVectors(docs, embedder, docs.map(doc => hashEmbed(docText(doc))));
+  }
+
+  private static fromVectors(docs: CorpusDoc[], embedder: Embedder, vectors: Float64Array[]): KnowledgeIndex {
+    const stats = docs.map((doc, index) => {
+      const list = tokens(docText(doc));
       const tf = new Map<string, number>();
       for (const token of list) tf.set(token, (tf.get(token) ?? 0) + 1);
-      return { doc, vector: embed(doc.title + '\n' + doc.text), tf, length: list.length };
+      return { doc, vector: vectors[index], tf, length: list.length };
     });
-    for (const row of this.stats) {
-      for (const token of row.tf.keys()) this.df.set(token, (this.df.get(token) ?? 0) + 1);
+    const df = new Map<string, number>();
+    for (const row of stats) {
+      for (const token of row.tf.keys()) df.set(token, (df.get(token) ?? 0) + 1);
     }
-    const total = this.stats.reduce((sum, row) => sum + row.length, 0);
-    this.avgLength = this.stats.length ? total / this.stats.length : 0;
+    const total = stats.reduce((sum, row) => sum + row.length, 0);
+    return new KnowledgeIndex(stats, embedder, df, stats.length ? total / stats.length : 0);
   }
 
   get size(): number {
     return this.stats.length;
   }
 
+  get embedding(): EmbeddingInfo {
+    return { backend: this.embedder.backend, model: this.embedder.model, dims: this.embedder.dims };
+  }
+
   getById(id: string): CorpusDoc | undefined {
     return this.stats.find(row => row.doc.id === id)?.doc;
   }
 
-  search(query: string, k = 4): SearchHit[] {
-    const queryVector = embed(query);
+  async search(query: string, k = 4): Promise<SearchHit[]> {
+    const queryVector = await this.embedder.embed(query);
     const queryTerms = [...new Set(contentTokens(query))];
-    const raw = this.stats.map(row => {
-      const bm25 = this.bm25(row, queryTerms);
-      const cos = cosine(queryVector, row.vector);
-      return { doc: row.doc, bm25, cosine: cos };
-    });
+    const raw = this.stats.map(row => ({
+      doc: row.doc,
+      bm25: this.bm25(row, queryTerms),
+      cosine: cosine(queryVector, row.vector),
+    }));
     const maxBm25 = raw.reduce((max, row) => Math.max(max, row.bm25), 0);
     const ranked = raw.map(row => ({
       doc: row.doc,
@@ -81,4 +112,22 @@ export class KnowledgeIndex {
     }
     return score;
   }
+}
+
+function docText(doc: CorpusDoc): string {
+  return doc.title + '\n' + doc.text;
+}
+
+function hashEmbedder(): Embedder {
+  return {
+    backend: 'hash',
+    model: HASH_MODEL,
+    dims: 128,
+    async embed(text: string) {
+      return hashEmbed(text);
+    },
+    async embedMany(texts: string[]) {
+      return texts.map(text => hashEmbed(text));
+    },
+  };
 }

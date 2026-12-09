@@ -24,6 +24,7 @@ pnpm-debug.log*
 # test / coverage
 coverage/
 packages/agent/reports/
+packages/agent/.cache/
 *.tsbuildinfo
 
 # IDE

@@ -115,7 +115,8 @@ export function createRateLimiterMiddleware() {
     const path = req.path || '';
 
     // Route-specific limits (window: 60 seconds)
-    let maxRequests = 300; // general API
+    const configuredMax = Number(process.env.RATE_LIMIT_MAX);
+    let maxRequests = Number.isFinite(configuredMax) && configuredMax > 0 ? configuredMax : 300;
     let windowMs = 60_000;
 
     if (path.startsWith('/auth/login') || path.startsWith('/auth/register')) {

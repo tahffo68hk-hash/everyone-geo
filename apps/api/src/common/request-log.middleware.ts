@@ -4,7 +4,7 @@ import { formatHttpRequestLog } from '@geo/queue';
 
 /** JSON access log. Path only: no query string, no headers, no body. */
 export function requestLogMiddleware(req: Request, res: Response, next: NextFunction): void {
-  if (process.env.NODE_ENV === 'test') {
+  if (process.env.NODE_ENV === 'test' || process.env.HTTP_ACCESS_LOG === '0') {
     next();
     return;
   }
