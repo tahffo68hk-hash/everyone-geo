@@ -83,7 +83,38 @@ Tests: `apps/api/test/retest-real-provider.e2e-spec.ts` (6 tests).
 - **Stubbed transport.** The test injects a registry whose DeepSeek and Qwen providers use a local stub `fetch`, a fake key, and an unroutable base URL. `globalThis.fetch` is replaced with a thrower, so no test can reach a paid endpoint.
 - **Before the fix,** all 6 tests failed. The stub was called 0 times. The HTTP 500 case came back `COMPLETED`. `openai`, `official_web_ui`, `browser`, and an over-cap request were all accepted, and qwen got `deepseek-chat`.
 
-Not changed: outcome comparison and attribution carry each evidence row's `sourceType` (so mock stays visible as `mock`), but they don't treat mock-based outcomes differently. A mock retest always mentions the brand, so a mock-only loop shows a positive delta by construction.
+## Mock-based outcomes counted as improvements (fixed)
+
+Outcome comparison and attribution kept each evidence row's `sourceType` but ignored it. A mock retest always mentions the brand and cites the published asset, so a mock-only loop (mock baseline, mock retest) was stored as `COMPARABLE` with `ABSENT_TO_PRESENT` and attributed `LIKELY_RELATED` via `DIRECT_ASSET_CITATION`. It was then counted as an improvement in the run summary, the outcome workspace, the verification list, and learning observations.
+
+Fix:
+
+- **Comparison** (`apps/api/src/outcome-comparison/`):
+  - An outcome that would be comparable, but whose before or after snapshot is mock (`sourceType` or `provider` is `mock`), gets the new status `SYNTHETIC_EVIDENCE`.
+  - Its summary starts with a mock-evidence note. The delta is still stored for inspection.
+  - Run summaries count it in `syntheticItems` and keep it out of the comparable and change counters.
+  - A mock baseline against a real retest was already `INCOMPATIBLE` through the provider mismatch, and stays that way.
+- **Attribution:**
+  - A synthetic outcome is `INSUFFICIENT_EVIDENCE` with reason `SYNTHETIC_EVIDENCE` and no observed change. The missing-baseline, missing-retest, and incompatible checks still take precedence.
+  - Workspace and verification-list aggregates use the same rule, even for rows written before the fix.
+- **Learning observations:**
+  - A synthetic outcome yields one `MEASUREMENT_LIMITATION` observation and no metric observations.
+  - Regenerating removes metric observations that were derived from the mock delta.
+- **Stored rows:**
+  - Migration `20261211190000_outcome_synthetic_evidence` reclassifies existing outcome, attribution, and learning rows from their stored snapshots.
+  - Reads regenerate stale rows too.
+- **UI:**
+  - The workspace table and drawer show a "模拟证据（不可比）" (mock evidence, not comparable) badge, with a filter option.
+  - The drawer explains why the delta is hidden.
+  - The overview card shows how many items were left out as mock evidence.
+  - Delta cells were already hidden for non-comparable outcomes.
+
+Tests: `apps/api/test/outcome-synthetic.e2e-spec.ts` (7 tests, local only; the real-provider control uses the stubbed DeepSeek transport with `globalThis.fetch` blocked).
+
+- **Before the fix,** 6 of the 7 failed. Only the real-provider control passed.
+- **Fixture changes in other suites.** The suites that tested comparable outcomes and attribution with mock-labeled fixtures (`outcome-comparison`, `outcome-attribution`, `m10-full-loop`) now use real-labeled fixtures. The m10 golden path retests through the stubbed DeepSeek provider. Gold labels and expectations are unchanged.
+
+Checked, not changed: Redis enqueue for monitor runs. `dispatchPendingRuns` adds jobs with a deterministic id (`run-<runId>`), so re-dispatching a queued run is a BullMQ no-op. `claimRun` locks the task row, skips terminal runs, and issues a fresh fencing token, so a stale worker cannot commit. A stalled job can still be redelivered and executed twice (at-least-once); only one result is persisted.
 
 ## Structured logs
 
