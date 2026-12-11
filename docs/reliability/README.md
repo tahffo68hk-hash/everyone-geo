@@ -34,9 +34,36 @@ Proof: `apps/api/test/monitor-tasks.e2e-spec.ts`, `describe("Idempotency-Key")`,
 - 5 rounds of 10 concurrent same-key, same-payload requests: one task and one set of runs per round, every response has the same id, exactly one `idempotencyReplay: false`
 - 10 concurrent same-key requests split across two payloads: one task; same-payload responses replay it, the others get 409
 
-Five repeated runs passed. In each, 43–47 duplicate requests were resolved through the `P2002` path, not the read-first path, so the race does occur and the constraint is what handles it. CI runs this file (`monitor-task e2e` step).
+Five repeated runs passed. In each, 43–47 duplicate requests were resolved through the `P2002` path, not the read-first path, so the race does occur and the constraint is what handles it. CI runs this file as part of the `API e2e` step.
 
 Scope of the guarantee: one task per `(projectId, key)`. It does not cover replays after the task row is deleted, keys reused across projects (each project gets its own task), or Redis enqueue. Enqueue is still at-least-once through `dispatchPendingRuns` and worker reconciliation.
+
+## API e2e baseline: the six failures that were on main
+
+Before: 466/472 tests passed, both on a long-lived local `geo_test` and on a freshly migrated one. All six failures also happened with this branch's earlier API changes removed, so they were pre-existing. After: 474/474 (two new regression tests), on a fresh DB twice and on the long-lived DB once. CI now runs the whole suite.
+
+| Failing test | Cause | Kind |
+| --- | --- | --- |
+| reports: model identity | Mock retests wrote evidence as `mock-model` with no `responseModel`, while `MockProvider` writes `geolens-mock`. The test's unscoped `findFirst` picked those rows up. | Product bug, plus a test that depended on suite order |
+| content-adaptation: `qwen` must be rejected | The per-channel replay ran before the DeepSeek-only gate, so a cached channel let `qwen` through with 200. | Product bug |
+| content-adaptation: labeled mock adaptation | The assertion text was stale. Fixing it exposed a masked failure: a repeat served entirely from cache reported `replayed: false` with no generation id. | Stale test, then product bug |
+| content-adaptation: Douyin script into manual package | The mock script became a channel template in 27fa585. | Stale test |
+| content-adaptation: budget | `ADAPTATION_MAX_OUTPUT_TOKENS` was raised to 4096 on purpose in 52e9fea. The cost bound (< $0.01) still holds and is still asserted. | Stale test |
+| ai-prompt-eval: 27 schemas | There are 30 now. Replaced with a two-way check: every feature `AiService` calls has an output schema, and no schema is orphaned. | Stale test |
+
+Fixes:
+
+- **Retest orchestration.** Mock retests take their identity from `enginePresentation("mock")`. Fixtures that seeded `mock-model` baselines now mirror real mock output.
+- **Channel adaptation.**
+  - The provider gate runs before any replay.
+  - Replay is provider-aware: mock rows serve only mock requests, and real rows serve only real requests.
+  - A fully cached request reports `replayed: true`.
+
+The new content-adaptation tests fail on the old service: 4 of 10. The retest assertions fail on the old service in both suites: 6 of 26.
+
+The environment dependency was in the reports test. On old code with a fresh DB, `reports` alone passes 18/18. After one `retest-orchestration` run in the same DB, it fails, because evidence is immutable and the shared `geo_test` keeps every suite's rows. The identity checks are now scoped to the suite's own projects.
+
+Known and not fixed here: with `ENABLE_REAL_PROVIDERS=true`, a non-mock retest still writes a synthetic deterministic response labeled `AUTHENTIC_RECORD` and never calls the provider. Fixing that means deciding how real retests should call the model, and verifying it would need paid calls.
 
 ## Structured logs
 
