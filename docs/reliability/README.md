@@ -265,6 +265,26 @@ Test (`publication-lineage.e2e-spec.ts` test 12, local fixtures only): the recei
 
 Before the fix, all eight mismatches returned 201 and wrote 8 `PLATFORM_CONFIRMED` assets. The ID-only receipt accepted an unverifiable URL, and manual entry accepted the mismatched URL.
 
+## Diagnosis counted brand-naming CUSTOM questions that the report excludes (fixed)
+
+A report's main metrics only use questions in the natural-discovery scope (`isMetricEligible`). That excludes `BRANDED_SANITY` questions and `CUSTOM` questions whose text names the target brand (`contamination.status = TARGET_MENTIONED`). The query workspace allows the latter, with a warning, and stores them with `sanity = false`.
+
+Diagnosis built its sample by dropping only `sanity` questions, even though its own comment says the denominator must match the report. It then combined the report's visibility rate, computed over the eligible questions, with its own larger count. Reproduction (`diagnosis.e2e-spec.ts`): 4 discovery questions, 1 of which mentions the brand, plus 2 `CUSTOM` questions that name it. The report correctly shows 25% visibility over 4 questions, but the diagnosis reported:
+- `LOW_VISIBILITY`: "6 analyzed questions, brand mentioned in only 2", with 4 absent. The real values are 4, 1 and 3.
+- The small-sample warning: "only 6 analyzed questions" instead of 4.
+
+The brand-naming questions also fed the per-question rules (recommendation among mentioned questions, competitor and query gaps) as if they were natural observations.
+
+Fix (`apps/api/src/diagnosis/diagnosis.service.ts`): each question fact is excluded with the same `isMetricEligible` predicate the report uses. Every diagnosis rule already skips excluded facts, so its counts and findings now match the report's scope. After the fix, the same fixture reports 4 analyzed, 1 mentioned, 3 absent, and a sample of 4.
+
+Also checked this pass, with nothing to fix:
+- **Route authentication:** every controller except `health` and public report links has a class-level `AuthGuard`, and every service method that takes a user ID goes through a membership or scoping check.
+- **Retried runs:** a monitor task has one `Run` per query and engine (`@@unique([monitorTaskId, queryId, engineId])`), worker retries reuse that row, `Evidence.runId` is unique, and `Analysis` is unique per evidence and version. Report and diagnosis numbers therefore cannot double-count retries.
+- **Mock and failed samples:**
+  - Benchmark metrics only count `SUCCEEDED` runs with an analysis of the requested version, and they separate mock from real by engine provider.
+  - With real providers disabled, the DeepSeek and Qwen providers throw instead of falling back to mock, so those runs end `FAILED` rather than producing synthetic evidence.
+  - The AI gateway records the provider that actually answered.
+
 ## Structured logs
 
 - Worker run lifecycle was already JSON (`taskId`, `runId`, `attempt`, `status`, `error`). Dead-letter events use the same shape.
