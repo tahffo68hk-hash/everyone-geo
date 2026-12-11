@@ -69,6 +69,7 @@ export function QueryOutcomeTable({ rows, onSelectRow }: QueryOutcomeTableProps)
             <option value="COMPARABLE_WITH_WARNING">可比较（存在差异）</option>
             <option value="INCOMPATIBLE">不建议直接比较</option>
             <option value="MISSING_BASELINE">缺少发布前基线</option>
+            <option value="SYNTHETIC_EVIDENCE">模拟证据（不可比）</option>
           </select>
         </div>
 
@@ -98,7 +99,11 @@ export function QueryOutcomeTable({ rows, onSelectRow }: QueryOutcomeTableProps)
               const outcome = row.outcome;
               const attribution = row.attribution;
               const attrInfo = formatAttributionStatus(attribution?.status);
-              const baseInfo = formatBaselineStatus(row.baselineStatus || outcome?.baselineCompatibility);
+              const baseInfo = formatBaselineStatus(
+                outcome?.comparisonStatus === "SYNTHETIC_EVIDENCE"
+                  ? "SYNTHETIC_EVIDENCE"
+                  : row.baselineStatus || outcome?.baselineCompatibility,
+              );
 
               const before = normalizeOutcomeSnapshot(outcome?.beforeSnapshot);
               const after = normalizeOutcomeSnapshot(outcome?.afterSnapshot);

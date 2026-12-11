@@ -323,6 +323,7 @@ export function AssetOutcomeOverview({
               <span className="metric-note">
                 {compSummary?.warningItems ? `${compSummary.warningItems} 项有差异 · ` : ""}
                 {compSummary?.incompatibleItems ? `${compSummary.incompatibleItems} 项不可比 · ` : ""}
+                {compSummary?.syntheticItems ? `${compSummary.syntheticItems} 项为模拟证据（不计入） · ` : ""}
                 {compSummary?.missingBaselineItems ? `${compSummary.missingBaselineItems} 项缺基线` : "参数严格一致"}
               </span>
             </div>
