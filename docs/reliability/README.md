@@ -173,6 +173,30 @@ Test isolation:
 - **Serial worker tests.** `reconcileRuns` scans every non-terminal run in `geo_test`, so worker test files now run serially (`--test-concurrency=1`). Run in parallel, `worker.integration`'s lease-less reconcile test reset another file's in-flight run.
 - **PARTIAL test flake.** `worker.integration`'s PARTIAL test assumed `task.runs` came back in creation order. That order isn't guaranteed, so the test sometimes failed; it now picks runs by engine.
 
+## Unstorable provider answers: repeated paid calls and stuck retests (fixed)
+
+PostgreSQL text and jsonb columns cannot hold the NUL character (U+0000). When a real provider's answer contained one:
+
+- **Monitor worker.** The evidence write failed and was reported as a transient `PERSISTENCE_FAILED`. BullMQ then redelivered the job, and each retry called the provider again for an answer that could never be stored. A local stub showed 3 provider calls, no evidence, and a final `FAILED / RETRY_EXHAUSTED`, which hides the real cause.
+- **Retest API.** `POST /published-assets/:id/retests` returned 500. The provider had answered, but the RetestRun and its item stayed `RUNNING`, and `process` treats `RUNNING` as "already in progress", so the retest could never complete or be retried. The Run, Evidence, Analysis, and item writes were separate statements, so any failure partway through could leave a SUCCEEDED run with no evidence.
+
+Fix:
+
+- **`@geo/llm` (DeepSeek and Qwen).** NUL characters in the answer are replaced with U+FFFD (`packages/llm/src/text.ts`). The replacement character keeps the substitution visible in the stored evidence, instead of silently dropping the character.
+- **Retest real-provider items** (`apps/api/src/retest-orchestration/`).
+  - The Run, Evidence, Analysis, and item link are written in one transaction.
+  - If that transaction fails, the item becomes `FAILED` with `PERSISTENCE_FAILED` and no evidence, and the run settles as `FAILED` or `PARTIAL`. Both statuses can be retried with `process`, which re-runs only the items that didn't succeed.
+
+Tests (all local stubs):
+
+- **Unit tests.** `packages/llm/test/llm.test.ts` and `qwen.test.ts` check that a NUL in the answer comes back as U+FFFD.
+- **Worker.** `apps/worker/test/unstorable-answer.integration.test.ts` runs a real `DeepSeekProvider` with a stub transport across three deliveries. Before the fix: 3 provider calls and `RETRY_EXHAUSTED`. After: 1 call, `SUCCEEDED`, and evidence containing U+FFFD.
+- **Retest API.** `apps/api/test/retest-real-provider.e2e-spec.ts` uses a test-only wrapper that hands back raw, unstorable content, so the failure happens regardless of the provider fix. Before the fix: HTTP 500, with the run and item stuck `RUNNING`. After: `FAILED` with `PERSISTENCE_FAILED`, no orphan run or evidence, and a later `process` call completes the retest.
+
+Not changed:
+- **Mock retest items** still write their rows as separate statements. Mock output is fixed text, so it has no unstorable input.
+- **Retests interrupted mid-request** (for example by a process restart) still stay `RUNNING`, because there is no lease for a synchronous retest yet.
+
 ## Structured logs
 
 - Worker run lifecycle was already JSON (`taskId`, `runId`, `attempt`, `status`, `error`). Dead-letter events use the same shape.
