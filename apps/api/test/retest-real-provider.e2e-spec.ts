@@ -12,6 +12,14 @@ import { RETEST_PROVIDER_REGISTRY } from "../src/retest-orchestration/retest-pro
 // Real-provider retests must store what the provider actually answered. Everything here runs against a
 // local stub transport: the DeepSeek provider gets its own env with a fake key and an unroutable base URL,
 // and globalThis.fetch is replaced so any stray real HTTP call fails the test instead of reaching a paid API.
+async function waitUntil(check: () => boolean, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out waiting for condition");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 function withUnstorableOverride(inner: LLMProvider, content: () => string | null): LLMProvider {
   return {
     provider: inner.provider,
@@ -42,8 +50,11 @@ describe("Retest with a real provider (stubbed transport)", () => {
   // Set to make the provider hand back an answer PostgreSQL cannot store (bypasses the provider's own mapping).
   let unstorableContent: string | null = null;
 
+  // When set, the first provider call of a test waits for it (an attempt that is still in flight).
+  let firstCallGate: Promise<void> | null = null;
   const stubFetch: FetchLike = async (url, init) => {
     stubCalls.push({ url, body: JSON.parse(init.body) });
+    if (firstCallGate && stubCalls.length === 1) await firstCallGate;
     const payload = {
       id: `stub-${stubCalls.length}`,
       model: "deepseek-v4-flash",
@@ -139,6 +150,7 @@ describe("Retest with a real provider (stubbed transport)", () => {
     stubStatus = 200;
     stubContent = stubAnswer;
     unstorableContent = null;
+    firstCallGate = null;
   });
 
   const createRetest = (body: Record<string, unknown>) =>
@@ -231,5 +243,87 @@ describe("Retest with a real provider (stubbed transport)", () => {
     const retriedItem = await prisma.retestItem.findUniqueOrThrow({ where: { id: items[0].id } });
     expect(retriedItem.status).toBe("SUCCEEDED");
     expect(retriedItem.evidenceId).toBeTruthy();
+  });
+
+  describe("a retest left RUNNING by a crashed request", () => {
+    const process = (id: string) => request(http).post(`/retests/${id}/process`).set("Cookie", cookies).send({});
+
+    // A retest whose only item failed at the provider, then rewritten to look like a request that died mid-run.
+    async function crashedRetest(heartbeat: "expired" | "fresh") {
+      stubStatus = 500;
+      const created = await createRetest({ provider: "deepseek", queryIds: queryIds.slice(0, 1) }).expect(201);
+      stubStatus = 200;
+      stubCalls.length = 0;
+      const age = heartbeat === "expired" ? "10 minutes" : "0 seconds";
+      await prisma.$executeRawUnsafe(
+        `UPDATE "retest_runs" SET "status" = 'RUNNING', "completed_at" = NULL, "lease_token" = gen_random_uuid(),
+           "heartbeat_at" = timezone('UTC', now()) - interval '${age}' WHERE "id" = $1::uuid`,
+        created.body.id,
+      );
+      await prisma.retestItem.updateMany({ where: { retestRunId: created.body.id }, data: { status: "RUNNING", errorCode: null } });
+      return created.body.id as string;
+    }
+
+    async function evidenceFor(retestRunId: string) {
+      const items = await prisma.retestItem.findMany({ where: { retestRunId } });
+      const evidence = await prisma.evidence.findMany({ where: { metadata: { path: ["retestRunId"], equals: retestRunId } } });
+      return { items, evidence };
+    }
+
+    it("is taken over once its lease has expired, and completes", async () => {
+      const id = await crashedRetest("expired");
+      const res = await process(id).expect(200);
+      expect(res.body.status).toBe("COMPLETED");
+      expect(stubCalls).toHaveLength(1);
+      const { items, evidence } = await evidenceFor(id);
+      expect(items.map((item) => item.status)).toEqual(["SUCCEEDED"]);
+      expect(evidence).toHaveLength(1);
+      expect(items[0].evidenceId).toBe(evidence[0].id);
+    });
+
+    it("is left alone while its lease is fresh (the request may still be running)", async () => {
+      const id = await crashedRetest("fresh");
+      const res = await process(id).expect(200);
+      expect(res.body.status).toBe("RUNNING");
+      expect(stubCalls).toHaveLength(0);
+    });
+
+    it("lets only one of two concurrent process calls run it", async () => {
+      const id = await crashedRetest("expired");
+      let release!: () => void;
+      firstCallGate = new Promise<void>((resolve) => { release = resolve; });
+      const first = process(id).then((res) => res);
+      await waitUntil(() => stubCalls.length === 1);
+      const second = await process(id).expect(200);
+      expect(second.body.status).toBe("RUNNING");
+      release();
+      expect((await first).body.status).toBe("COMPLETED");
+      expect(stubCalls).toHaveLength(1);
+      expect((await evidenceFor(id)).evidence).toHaveLength(1);
+    });
+
+    it("fences out a stale holder: after a takeover, the old request cannot write its answer", async () => {
+      const id = await crashedRetest("expired");
+      let release!: () => void;
+      firstCallGate = new Promise<void>((resolve) => { release = resolve; });
+      const stale = process(id).then((res) => res);
+      await waitUntil(() => stubCalls.length === 1);
+      // The first request stalls past its lease; a second request takes over and finishes.
+      await prisma.$executeRawUnsafe(
+        `UPDATE "retest_runs" SET "heartbeat_at" = timezone('UTC', now()) - interval '10 minutes' WHERE "id" = $1::uuid`,
+        id,
+      );
+      const takeover = await process(id).expect(200);
+      expect(takeover.body.status).toBe("COMPLETED");
+      expect(stubCalls).toHaveLength(2);
+      const afterTakeover = await evidenceFor(id);
+
+      release();
+      await stale;
+      const final = await evidenceFor(id);
+      expect(final.evidence).toHaveLength(1);
+      expect(final.items[0].evidenceId).toBe(afterTakeover.items[0].evidenceId);
+      expect((await prisma.retestRun.findUniqueOrThrow({ where: { id } })).status).toBe("COMPLETED");
+    });
   });
 });

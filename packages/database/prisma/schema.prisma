@@ -2086,6 +2086,8 @@ model RetestRun {
   requestedAt          DateTime         @default(now()) @map("requested_at")
   startedAt            DateTime?        @map("started_at")
   completedAt          DateTime?        @map("completed_at")
+  heartbeatAt          DateTime?        @map("heartbeat_at") // database clock (UTC); lease of the request processing the run
+  leaseToken           String?          @map("lease_token") @db.Uuid
   
   baselinePolicy       String           @default("MOST_RECENT_BEFORE_PUBLICATION") @map("baseline_policy")
   baselineMetadata     Json             @default("{}") @map("baseline_metadata")
