@@ -48,14 +48,26 @@ export async function markRunQueued(db: PrismaClient, runId: string, taskId: str
   });
 }
 
-/** Every delivery has a new fencing token: an old process can never commit after redelivery. */
-export async function claimRun(db: PrismaClient, runId: string, maxAttempts = 3) {
+export class RunLeaseHeldError extends Error {
+  constructor(public readonly retryAt: Date) { super('RUN_LEASE_HELD'); }
+}
+
+/**
+ * Every delivery has a new fencing token: an old process can never commit after redelivery.
+ * With `leaseMs`, a RUNNING attempt younger than the lease is presumed alive (its provider call is
+ * bounded by the lease), so a redelivery throws RunLeaseHeldError instead of calling the provider again.
+ */
+export async function claimRun(db: PrismaClient, runId: string, maxAttempts = 3, options: { leaseMs?: number } = {}) {
   const initial = await db.run.findUnique({ where: { id: runId }, select: { monitorTaskId: true } });
   if (!initial) return null;
   return db.$transaction(async tx => {
     if (!await lockTask(tx, initial.monitorTaskId)) return null;
     const run = await tx.run.findUnique({ where: { id: runId }, include: { engine: true, query: true, monitorTask: true } });
     if (!run || isTerminalRun(run.status)) return null;
+    if (run.status === 'RUNNING' && options.leaseMs && run.startedAt) {
+      const retryAt = run.startedAt.getTime() + options.leaseMs;
+      if (retryAt > Date.now()) throw new RunLeaseHeldError(new Date(retryAt));
+    }
     if (run.attempt >= maxAttempts) {
       await tx.run.update({ where: { id: runId }, data: {
         status: 'FAILED', completedAt: new Date(), executionToken: null,
