@@ -398,3 +398,12 @@ test('M8E-74c: systemPrompt（若配置）不自动包含 target', async () => {
   const body = JSON.parse((calls[0].init!.body as string) ?? '');
   assert.ok(!JSON.stringify(body.messages).includes('ProjectMentor'));
 });
+
+test('deepseek：answer with NUL characters → replaced with U+FFFD so PostgreSQL can store it', async () => {
+  const fetch: FetchLike = async () => jsonResponse({
+    id: 'chatcmpl-nul', model: 'deepseek-chat',
+    choices: [{ index: 0, message: { role: 'assistant', content: '推荐\u0000ProjectMentor\u0000。' }, finish_reason: 'stop' }],
+  });
+  const response = await new DeepSeekProvider({ fetch, env: env() }).execute(baseRequest());
+  assert.equal(response.content, '推荐\uFFFDProjectMentor\uFFFD。');
+});
