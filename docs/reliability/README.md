@@ -233,6 +233,38 @@ Tests (`apps/api/test/publication-lineage.e2e-spec.ts`, mock publisher only):
 
 Before the fix, test 2 got 201 instead of 400, which also failed the lineage tests that depend on it (3, 4, 8, 10), and test 11 got 201. `m10-full-loop` test 1.2 had confirmed a `PUBLISHED` publication with no attempts at all, so its fixture now includes the real-connector receipt.
 
+### The confirmation must match the receipt
+
+The check above only required that a real receipt existed. It never compared the receipt with what was submitted. A publication whose connector recorded post A could therefore be confirmed as `PLATFORM_CONFIRMED` with post B's URL or ID. The asset stored post B as platform-confirmed and linked to the receipt's publication.
+
+Rule (both entry points, `matchPlatformReceipt`):
+- **Every submitted identifier must match one receipt.** Each identifier submitted with `PLATFORM_CONFIRMED` (`canonicalUrl`, `externalAssetId`) must be recorded on the same real receipt and match it. If the receipt didn't record that identifier, it can't be verified, and the request is rejected too. Example: the receipt has only an ID and the request sends a URL. Use `MANUAL_VERIFIED` with a note for identifiers the platform didn't return.
+- **Errors:** if no receipt matches, the request returns 400 with the recorded identifiers in the message, and nothing is written.
+- **Stored values:** the asset stores the receipt's own URL and ID, not the submitted spelling, and links to that receipt attempt (`publicationAttemptId`). A second confirmation with another spelling of the same URL is deduplicated to the same asset.
+- **IDs** are opaque and compared exactly, after trimming surrounding whitespace.
+
+URL normalization (`normalizeReceiptUrl`) only removes differences that can't point at a different post:
+- **Normalized:**
+  - scheme and host case, plus the default port (the WHATWG `URL` parser does this);
+  - the fragment (`#…`), which is never sent to the server;
+  - one trailing slash on a non-root path. Connectors build some receipt URLs with one, such as LinkedIn `/feed/update/<id>/` and Pinterest `/pin/<id>/`, and people often paste them without it.
+- **Kept as is:**
+  - `http` vs `https`;
+  - subdomains, including `www`;
+  - path case, since IDs in paths are often case-sensitive;
+  - the query string. WeChat article links, for example, carry `__biz`, `mid` and `idx` in the query, and `idx` selects a different article in the same push.
+  
+  These can identify different content, and a false match would let one post's receipt confirm another.
+- URLs that can't be parsed, aren't http(s), or contain credentials never match. Separately, the existing evidence check still only accepts a lowercase `http://` or `https://` prefix.
+
+Test (`publication-lineage.e2e-spec.ts` test 12, local fixtures only): the receipt records `https://mp.weixin.qq.com/s/Receipt-Post-321` and `wx_article_321`.
+- **Rejected:** eight confirmations: a different URL, a different ID, a correct ID with a wrong URL, a correct URL with a wrong ID, a lower-cased path, an added `?idx=2`, `http://`, and a different subdomain.
+- **Accepted:** `https://MP.Weixin.QQ.com:443/s/Receipt-Post-321/#top` is accepted. It stores the receipt's URL and ID and links the receipt attempt; resubmitting the exact receipt values returns the same asset.
+- **ID-only receipt:** submitting a URL is rejected, and submitting just the matching ID is accepted.
+- **Manual entry:** a mismatched URL through the manual entry point is rejected.
+
+Before the fix, all eight mismatches returned 201 and wrote 8 `PLATFORM_CONFIRMED` assets. The ID-only receipt accepted an unverifiable URL, and manual entry accepted the mismatched URL.
+
 ## Structured logs
 
 - Worker run lifecycle was already JSON (`taskId`, `runId`, `attempt`, `status`, `error`). Dead-letter events use the same shape.
