@@ -1,6 +1,6 @@
 import type { CorpusDoc } from './corpus';
 import { KnowledgeIndex, type SearchHit } from './index-store';
-import { overlap, sentences } from './text';
+import { cosine, overlap, sentences } from './text';
 
 export type FocusBrand = 'Lumenote' | 'Northstar Notes' | null;
 
@@ -12,8 +12,12 @@ export type ToolCallRecord = {
   observation: string;
 };
 
+/** Which step produced the answer text. `semantic` is the dense-backend fallback in the reader. */
+export type ReaderPath = 'lexical' | 'semantic' | 'tool' | 'abstain';
+
 export type AgentResult = {
   behavior: 'answer' | 'abstain';
+  reader: ReaderPath;
   answer: string;
   citations: string[];
   retrievedDocIds: string[];
@@ -23,8 +27,17 @@ export type AgentResult = {
 
 const ABSTAIN = 'I don\'t have evidence in the knowledge base for that.';
 const MIN_OVERLAP = 2;
+const MIN_ANCHOR = 1;
+/** MiniLM cosine below this is treated as unrelated text. Set from the main set's fact slice, not from `hard` items. */
+const SEMANTIC_MIN_COSINE = 0.4;
+const BRAND_NAMES = /northstar notes|lumenote|harbor tasks/gi;
 
-type ScoredSentence = { docId: string; sentence: string; overlap: number; rank: number };
+/**
+ * `overlap` counts shared content tokens. `anchor` is the same count after brand names are removed
+ * from the question, so "Lumenote" alone never counts as evidence that a sentence answers it.
+ * `retrieval` is the hybrid score of the sentence's document and breaks overlap ties.
+ */
+type ScoredSentence = { docId: string; sentence: string; overlap: number; anchor: number; rank: number; retrieval: number };
 
 /**
  * Brand-visibility agent. The default path plans tool calls locally:
@@ -102,6 +115,7 @@ export class BrandAgent {
       if (computed) {
         return {
           behavior: 'answer',
+          reader: 'tool',
           answer: computed.answer,
           citations: computed.citations,
           retrievedDocIds,
@@ -122,16 +136,21 @@ export class BrandAgent {
         });
         const fromDoc = full ? bestFromDoc(full, rewritten) : null;
         if (fromDoc && fromDoc.overlap >= MIN_OVERLAP) {
-          return finishAnswer(fromDoc.sentence, [full!.id], retrievedDocIds, toolCalls, nextMemory);
+          return finishAnswer(fromDoc.sentence, [full!.id], retrievedDocIds, toolCalls, nextMemory, 'lexical');
         }
       }
     }
 
-    const ranked = [...pool].sort((a, b) => b.rank - a.rank || b.overlap - a.overlap || a.docId.localeCompare(b.docId));
-    const best = ranked[0];
-    if (!best || best.overlap < MIN_OVERLAP) {
+    const ranked = [...pool].sort((a, b) => b.rank - a.rank || b.overlap - a.overlap || b.retrieval - a.retrieval || a.docId.localeCompare(b.docId));
+    const best = ranked.find(row => row.overlap >= MIN_OVERLAP && row.anchor >= MIN_ANCHOR);
+    if (!best) {
+      const semantic = wide || this.embedding.backend === 'hash' ? null : await this.semanticPick(rewritten, pool);
+      if (semantic) {
+        return finishAnswer(semantic.sentence, [semantic.docId], retrievedDocIds, toolCalls, nextMemory, 'semantic');
+      }
       return {
         behavior: 'abstain',
+        reader: 'abstain',
         answer: ABSTAIN,
         citations: [],
         retrievedDocIds,
@@ -148,10 +167,33 @@ export class BrandAgent {
           retrievedDocIds,
           toolCalls,
           nextMemory,
+          'lexical',
         );
       }
     }
-    return finishAnswer(best.sentence, [best.docId], retrievedDocIds, toolCalls, nextMemory);
+    return finishAnswer(best.sentence, [best.docId], retrievedDocIds, toolCalls, nextMemory, 'lexical');
+  }
+
+  /**
+   * Dense fallback for the reader: the kept sentence closest to the question in embedding space,
+   * accepted only when it also shares a non-brand content word with the question.
+   * The hashing-trick backend skips this; its vectors are lexical, not semantic.
+   */
+  private async semanticPick(question: string, pool: ScoredSentence[]): Promise<ScoredSentence | null> {
+    if (!pool.length) return null;
+    const [queryVector, ...vectors] = await this.index.embedTexts([question, ...pool.map(row => row.sentence)]);
+    let top = 0;
+    let topScore = -Infinity;
+    vectors.forEach((vector, index) => {
+      const score = cosine(queryVector, vector);
+      if (score > topScore) {
+        topScore = score;
+        top = index;
+      }
+    });
+    const row = pool[top];
+    if (topScore < SEMANTIC_MIN_COSINE || row.anchor < MIN_ANCHOR) return null;
+    return row;
   }
 }
 
@@ -175,8 +217,9 @@ function finishAnswer(
   retrievedDocIds: string[],
   toolCalls: ToolCallRecord[],
   memory: MemoryState,
+  reader: ReaderPath,
 ): AgentResult {
-  return { behavior: 'answer', answer, citations, retrievedDocIds, toolCalls, memory };
+  return { behavior: 'answer', reader, answer, citations, retrievedDocIds, toolCalls, memory };
 }
 
 function searchCall(query: string, hits: SearchHit[]): ToolCallRecord {
@@ -255,9 +298,17 @@ function computeGap(pool: ScoredSentence[], metric: string): { answer: string; c
 }
 
 function scorePool(hits: SearchHit[], question: string): ScoredSentence[] {
+  const unbranded = question.replace(BRAND_NAMES, ' ');
   return hits.flatMap(hit => sentences(hit.doc.text).map(sentence => {
     const raw = overlap(question, sentence);
-    return { docId: hit.doc.id, sentence, overlap: raw, rank: rankScore(question, sentence, raw) };
+    return {
+      docId: hit.doc.id,
+      sentence,
+      overlap: raw,
+      anchor: overlap(unbranded, sentence),
+      rank: rankScore(question, sentence, raw),
+      retrieval: hit.score,
+    };
   }));
 }
 
@@ -277,7 +328,10 @@ function bestFromDoc(doc: CorpusDoc, question: string): ScoredSentence | null {
   let best: ScoredSentence | null = null;
   for (const sentence of sentences(doc.text)) {
     const raw = overlap(question, sentence);
-    const row = { docId: doc.id, sentence, overlap: raw, rank: rankScore(question, sentence, raw) };
+    const row = {
+      docId: doc.id, sentence, overlap: raw, anchor: overlap(question.replace(BRAND_NAMES, ' '), sentence),
+      rank: rankScore(question, sentence, raw), retrieval: 0,
+    };
     if (!best || row.rank > best.rank) best = row;
   }
   return best;

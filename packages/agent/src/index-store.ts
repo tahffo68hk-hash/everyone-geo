@@ -76,6 +76,11 @@ export class KnowledgeIndex {
     return { backend: this.embedder.backend, model: this.embedder.model, dims: this.embedder.dims };
   }
 
+  /** Embeds arbitrary text with the index's own backend, so reader scores share the retrieval space. */
+  async embedTexts(texts: string[]): Promise<Float64Array[]> {
+    return this.embedder.embedMany(texts);
+  }
+
   getById(id: string): CorpusDoc | undefined {
     return this.stats.find(row => row.doc.id === id)?.doc;
   }

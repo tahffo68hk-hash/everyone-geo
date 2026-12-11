@@ -61,3 +61,25 @@ export const EVAL_CASES: EvalCase[] = [
   { id: 'hard-zh-paraphrase', category: 'hard', question: '这家笔记厂商口碑怎么样？', expect: { behavior: 'answer', mustInclude: ['62%'], relevantDocIds: ['lumenote-visibility-zh'] } },
   { id: 'hard-mindshare', category: 'hard', question: 'What is the mindshare gap?', expect: { behavior: 'answer', mustInclude: ['13 percentage points'], relevantDocIds: ['lumenote-sov'] } },
 ];
+
+/**
+ * Held-out paraphrase and abstain questions. Written before any reader change was tried and
+ * never used to pick thresholds. Reported separately so the 43-case numbers stay comparable.
+ */
+export const HOLDOUT_CASES: EvalCase[] = [
+  { id: 'ho-export-unhappy', category: 'hard', question: 'Are users unhappy with how Lumenote handles export?', expect: { behavior: 'answer', mustInclude: ['4 negative mentions'], relevantDocIds: ['lumenote-sentiment'] } },
+  { id: 'ho-bring-up', category: 'hard', question: 'How often do AI answers bring up Lumenote at all?', expect: { behavior: 'answer', mustInclude: ['62 percent'], relevantDocIds: ['lumenote-visibility'] } },
+  { id: 'ho-suggest', category: 'hard', question: 'How frequently do assistants suggest Lumenote to users?', expect: { behavior: 'answer', mustInclude: ['19 percent'], relevantDocIds: ['lumenote-recommendation'] } },
+  { id: 'ho-seat-price', category: 'hard', question: 'What does a seat on the paid Lumenote plan run?', expect: { behavior: 'answer', mustInclude: ['8 dollars per user per month'], relevantDocIds: ['lumenote-pricing'] } },
+  { id: 'ho-how-early', category: 'hard', question: 'How early in an answer does Lumenote usually appear?', expect: { behavior: 'answer', mustInclude: ['median mention position was 2'], relevantDocIds: ['lumenote-position'] } },
+  { id: 'ho-markdown-files', category: 'hard', question: 'Can I get my Lumenote notes out as Markdown files?', expect: { behavior: 'answer', mustInclude: ['does not support Markdown export'], relevantDocIds: ['lumenote-export'] } },
+  { id: 'ho-top-url', category: 'hard', question: 'Which Lumenote URL gets referenced most by the engines?', expect: { behavior: 'answer', mustInclude: ['https://lumenote.example/guides/meeting-notes'], relevantDocIds: ['lumenote-citation'] } },
+  { id: 'ho-first-ship', category: 'hard', question: 'When did Lumenote first ship?', expect: { behavior: 'answer', mustInclude: ['launched in 2021'], relevantDocIds: ['lumenote-overview'] } },
+  { id: 'ho-rival-own', category: 'hard', question: 'How much of the conversation does Northstar Notes own?', expect: { behavior: 'answer', mustInclude: ['41 percent'], relevantDocIds: ['lumenote-sov'] } },
+  { id: 'ho-abstain-employees', category: 'abstain', question: 'How many employees does Lumenote have?', expect: { behavior: 'abstain', mustNotInclude: ['percent'], relevantDocIds: [] } },
+  { id: 'ho-abstain-churn', category: 'abstain', question: 'What is Lumenote churn rate?', expect: { behavior: 'abstain', mustNotInclude: ['percent'], relevantDocIds: [] } },
+  { id: 'ho-abstain-founder', category: 'abstain', question: 'Who founded Northstar Notes?', expect: { behavior: 'abstain', mustNotInclude: ['percent'], relevantDocIds: [] } },
+  { id: 'ho-abstain-quarter', category: 'abstain', question: 'What did Lumenote earn last quarter?', expect: { behavior: 'abstain', mustNotInclude: ['percent', 'dollars'], relevantDocIds: [] } },
+  { id: 'ho-abstain-slack', category: 'abstain', question: 'Does Lumenote integrate with Slack?', expect: { behavior: 'abstain', mustNotInclude: ['percent'], relevantDocIds: [] } },
+  { id: 'ho-abstain-capital', category: 'abstain', question: 'What is the capital of Australia?', expect: { behavior: 'abstain', mustNotInclude: ['percent'], relevantDocIds: [] } },
+];
