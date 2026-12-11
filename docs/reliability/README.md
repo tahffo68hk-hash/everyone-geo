@@ -63,7 +63,27 @@ The new content-adaptation tests fail on the old service: 4 of 10. The retest as
 
 The environment dependency was in the reports test. On old code with a fresh DB, `reports` alone passes 18/18. After one `retest-orchestration` run in the same DB, it fails, because evidence is immutable and the shared `geo_test` keeps every suite's rows. The identity checks are now scoped to the suite's own projects.
 
-Known and not fixed here: with `ENABLE_REAL_PROVIDERS=true`, a non-mock retest still writes a synthetic deterministic response labeled `AUTHENTIC_RECORD` and never calls the provider. Fixing that means deciding how real retests should call the model, and verifying it would need paid calls.
+## Real-provider retests stored a synthetic answer as an authentic record (fixed)
+
+With `ENABLE_REAL_PROVIDERS=true`, `POST /published-assets/:id/retests` with `provider: "deepseek"` never called the provider. Each item got the same templated sentence, which named and recommended the brand and cited the published asset. It was stored with `provenance: AUTHENTIC_RECORD` and `sourceType: official_api`, then analyzed as a real observation. That is a guaranteed "after" improvement made of fake data. The run reported `COMPLETED` even when the provider would have returned HTTP 500.
+
+Fix (`apps/api/src/retest-orchestration/`):
+
+- **Execution.** Non-mock items now go through the same `@geo/llm` `LLMProviderRegistry` path the worker uses, injected as `RETEST_PROVIDER_REGISTRY`. Evidence stores the provider's own `content`, `rawPrompt`, model identity, `sourceType`/`retrievalMode`, usage, request id, and structured citations. The published asset URL is no longer injected as a citation.
+- **Provider errors.** A provider error fails the item (`PROVIDER_<KIND>`, for example `PROVIDER_SERVER`), and the run is marked `FAILED`, with no Evidence.
+- **Mock retests.** Mock retests keep the deterministic path and are always `MOCK_SYNTHETIC`.
+- **Creation-time checks**, all before any write:
+  - The provider must have an execution path; `openai` is rejected, for example.
+  - `retrievalMode`/`sourceType` must be what the provider can produce, so DeepSeek can't be labeled `official_web_ui`.
+  - The query count must fit `REAL_PROVIDER_MAX_RUNS_PER_TASK`, the same cap monitor tasks use.
+  - The default requested model comes from `enginePresentation`, so `qwen` no longer defaults to `deepseek-chat`.
+
+Tests: `apps/api/test/retest-real-provider.e2e-spec.ts` (6 tests).
+
+- **Stubbed transport.** The test injects a registry whose DeepSeek and Qwen providers use a local stub `fetch`, a fake key, and an unroutable base URL. `globalThis.fetch` is replaced with a thrower, so no test can reach a paid endpoint.
+- **Before the fix,** all 6 tests failed. The stub was called 0 times. The HTTP 500 case came back `COMPLETED`. `openai`, `official_web_ui`, `browser`, and an over-cap request were all accepted, and qwen got `deepseek-chat`.
+
+Not changed: outcome comparison and attribution carry each evidence row's `sourceType` (so mock stays visible as `mock`), but they don't treat mock-based outcomes differently. A mock retest always mentions the brand, so a mock-only loop shows a positive delta by construction.
 
 ## Structured logs
 
