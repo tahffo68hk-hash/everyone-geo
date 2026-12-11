@@ -216,6 +216,23 @@ Tests: four new cases in `apps/api/test/retest-real-provider.e2e-spec.ts` (stubb
 
 A stale request that outlives its lease can still have made its own provider call; only one result is ever stored. This is the same at-least-once trade-off as the monitor-run lease.
 
+## Mock and manual publishes accepted as platform confirmation (fixed)
+
+`PLATFORM_CONFIRMED` means a real platform connector returned a publish receipt. Two entry points checked this differently:
+
+- **`POST /publications/:id/confirm-asset`.** It accepted `PLATFORM_CONFIRMED` if any attempt was `PUBLISHED`, or if the publication status was `PUBLISHED`. In the default mock mode, every `createPublication` records a `PUBLISHED` attempt with `publisher = "mock"` and a `mock_…` external ID. Any user could then submit a plausible URL as `PLATFORM_CONFIRMED`. The asset was stored with `publicationTimeSource = PLATFORM_RECEIPT`, the publication was set to `PUBLISHED`, and the schedule item was set to `DONE`. Outcome comparison and learning treat these assets as verified.
+- **`POST /projects/:id/published-assets` with a `publicationId`.** It rejected `publisher = "mock"`, but it accepted the `manual_assisted` attempt that `confirm-manual-published` writes. That turned a human-entered URL into a platform confirmation.
+
+The project's own trust scenario F1-005 (`apps/api/test/f1-f2-trust.scenarios.json`) states that neither may happen, and it was marked as an expected current failure.
+
+Fix (`apps/api/src/content-execution/content-execution.service.ts`): both entry points call one check. It requires a `PUBLISHED` attempt with `publisher = "real"` whose external ID and URL are not mock, fake, or localhost. Otherwise the request returns 400 and nothing is written. `MANUAL_VERIFIED` and `UNVERIFIED` are unchanged.
+
+Tests (`apps/api/test/publication-lineage.e2e-spec.ts`, mock publisher only):
+- **Mock receipt.** Test 2 now first submits `PLATFORM_CONFIRMED` on the mock-published publication. It expects 400, no asset, and a schedule item that is not `DONE`. It then writes a real-connector receipt fixture and confirms (201), so the lineage tests still run.
+- **Manual receipt.** New test 11 runs `confirm-manual-published`, then tries `PLATFORM_CONFIRMED` through both entry points. It expects 400 from each, and no asset is written.
+
+Before the fix, test 2 got 201 instead of 400, which also failed the lineage tests that depend on it (3, 4, 8, 10), and test 11 got 201. `m10-full-loop` test 1.2 had confirmed a `PUBLISHED` publication with no attempts at all, so its fixture now includes the real-connector receipt.
+
 ## Structured logs
 
 - Worker run lifecycle was already JSON (`taskId`, `runId`, `attempt`, `status`, `error`). Dead-letter events use the same shape.
