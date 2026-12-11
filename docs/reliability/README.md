@@ -114,7 +114,36 @@ Tests: `apps/api/test/outcome-synthetic.e2e-spec.ts` (7 tests, local only; the r
 - **Before the fix,** 6 of the 7 failed. Only the real-provider control passed.
 - **Fixture changes in other suites.** The suites that tested comparable outcomes and attribution with mock-labeled fixtures (`outcome-comparison`, `outcome-attribution`, `m10-full-loop`) now use real-labeled fixtures. The m10 golden path retests through the stubbed DeepSeek provider. Gold labels and expectations are unchanged.
 
-Checked, not changed: Redis enqueue for monitor runs. `dispatchPendingRuns` adds jobs with a deterministic id (`run-<runId>`), so re-dispatching a queued run is a BullMQ no-op. `claimRun` locks the task row, skips terminal runs, and issues a fresh fencing token, so a stale worker cannot commit. A stalled job can still be redelivered and executed twice (at-least-once); only one result is persisted.
+Checked, not changed: Redis enqueue for monitor runs. `dispatchPendingRuns` adds jobs with a deterministic id (`run-<runId>`), so re-dispatching a queued run is a BullMQ no-op. `claimRun` locks the task row, skips terminal runs, and issues a fresh fencing token, so a stale worker cannot commit. The stalled-job case is covered in the next section.
+
+## Stalled-job redelivery called the provider twice (fixed)
+
+Run jobs hold a 10 s BullMQ lock (`WORKER_LOCK_DURATION_MS`), renewed by a timer, but a real provider call may take up to 60 s (`REAL_PROVIDER_TIMEOUT_MS`). If renewal misses, for example during a Redis blip or a blocked event loop, the stalled-job checker hands the job to another worker while the first call is still running.
+
+`claimRun` took over any non-terminal run, so the second worker called the provider again. When the first answer came back, its settle was fenced out and the paid response was thrown away.
+
+These records were never duplicated:
+- Evidence: `runId` is unique, and evidence is written inside the fenced settle.
+- Analysis: there's one analysis per evidence row.
+- Run result.
+- Usage and cost: monitor runs write no usage or cost rows.
+
+Fix (`packages/queue/src/state.ts`, `apps/worker/src/processor.ts`):
+- **Lease.** A RUNNING run's claim is treated as a lease for its bounded window: `max(WORKER_TIMEOUT_MS, REAL_PROVIDER_TIMEOUT_MS) + 5 s`, measured from `startedAt`.
+- **Redelivery inside the lease.** `claimRun` throws `RunLeaseHeldError`. The processor then moves the job back to delayed until the lease ends (`job.moveToDelayed` + `DelayedError`), without calling the provider or spending a BullMQ attempt.
+- **Retry after the lease.**
+  - If the first attempt has settled, the retry is a no-op.
+  - If the first worker died, the retry takes over with a new fencing token, exactly as before. The old attempt still can't commit.
+
+Cost of the fix:
+- **Slower crash recovery.** After a crash, a run is retried once its lease ends, about 65 s with the defaults, instead of on the first redelivery.
+- **Clock skew.** The lease is compared against `startedAt` from the claiming worker's clock, so the lease is only as accurate as the clock agreement between workers.
+- **Lost Redis job.** If Redis loses the job and `reconcileRuns` requeues the run, that path does not consult the lease.
+
+Tests: `apps/worker/test/redelivery.integration.test.ts`, which uses a gated stub provider, the real `geo_test` Postgres, and no network.
+- **Redelivery mid-flight.** A redelivery during an in-flight attempt is deferred; the provider is called once across three deliveries and there's one evidence row. Before the fix this failed: the provider was called a second time.
+- **Takeover after the lease (control).** After the lease, a redelivery takes over with a new token and the stale attempt is fenced out. This passes both before and after the fix.
+- **CI.** CI now runs the whole worker integration suite (34 tests, local HTTP stubs only), which it didn't run before.
 
 ## Structured logs
 
