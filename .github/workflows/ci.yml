@@ -59,6 +59,11 @@ jobs:
           TEST_DATABASE_URL: postgresql://geo:geo_test_password@localhost:5432/geo_test
           ENABLE_REAL_PROVIDERS: "false"
         run: pnpm test:e2e
+      - name: Worker integration (local provider stubs only)
+        env:
+          TEST_DATABASE_URL: postgresql://geo:geo_test_password@localhost:5432/geo_test
+          ENABLE_REAL_PROVIDERS: "false"
+        run: pnpm --filter @geolens/worker test
       - name: typecheck
         run: pnpm typecheck
       - name: lint
