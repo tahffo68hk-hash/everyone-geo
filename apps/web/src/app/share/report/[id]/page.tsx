@@ -3,6 +3,7 @@
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { metricSampleQueryCount } from "@/lib/report-scope";
 
 type Report = {
   id?: string;
@@ -224,7 +225,7 @@ export default function PublicShareReportPage() {
                 <span className="text-xs text-slate-500">/ 100 分</span>
               </div>
               <p className="text-xs text-slate-400 mt-2">
-                测试问题覆盖：{report.completion.analyzedRuns} 组有效意图提问
+                测试问题覆盖：{metricSampleQueryCount(report)} 组有效意图提问
               </p>
             </div>
 

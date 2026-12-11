@@ -380,6 +380,9 @@ describe("Diagnosis M7A e2e", () => {
     expect(report.status).toBe(201);
     expect(report.body.metricsSnapshot.overall.visibilityRate).toBe(0.25);
     expect(report.body.metricsSnapshot.excludedContaminatedCount).toBe(2);
+    // completion counts executed runs; the public share page must use the metric-scope count instead.
+    expect(report.body.completion.analyzedRuns).toBe(6);
+    expect(report.body.metricsSnapshot.byQuery.filter((q: any) => q.analyzed)).toHaveLength(4);
 
     const diagnosis = await makeDiagnosis(report.body.id);
     expect(diagnosis.status).toBe(201);
