@@ -2163,7 +2163,7 @@ model OutcomeComparison {
   baselineEvidenceId    String?        @map("baseline_evidence_id") @db.Uuid
   retestEvidenceId      String?        @map("retest_evidence_id") @db.Uuid
   baselineCompatibility String         @map("baseline_compatibility") // EXACT_MATCH, COMPARABLE_WITH_WARNING, INCOMPATIBLE, MISSING_BASELINE
-  comparisonStatus      String         @map("comparison_status") // COMPARABLE, COMPARABLE_WITH_WARNING, INCOMPATIBLE, MISSING_BASELINE, MISSING_RETEST_EVIDENCE
+  comparisonStatus      String         @map("comparison_status") // COMPARABLE, COMPARABLE_WITH_WARNING, INCOMPATIBLE, MISSING_BASELINE, MISSING_RETEST_EVIDENCE, SYNTHETIC_EVIDENCE (mock evidence on either side)
   comparisonVersion     String         @default("m10c-outcome-v1") @map("comparison_version")
   beforeSnapshot        Json           @default("{}") @map("before_snapshot")
   afterSnapshot         Json           @default("{}") @map("after_snapshot")

@@ -6,6 +6,7 @@ import {
 } from "@nestjs/common";
 import { PrismaService } from "../prisma.service";
 import { TenantService } from "../common/tenant.service";
+import { SYNTHETIC_EVIDENCE } from "../outcome-comparison/synthetic-evidence";
 import {
   DEFAULT_OBSERVATION_VERSION,
   GenerateLearningObservationsDto,
@@ -152,6 +153,12 @@ export class LearningService {
         type: "MEASUREMENT_LIMITATION",
         direction: "UNKNOWN",
         summary: `该查询基线与重测环境配置不匹配（${outcome.baselineCompatibility}），已阻断对比计算以防产生误导性推断。`,
+      });
+    } else if (outcome.comparisonStatus === SYNTHETIC_EVIDENCE) {
+      candidates.push({
+        type: "MEASUREMENT_LIMITATION",
+        direction: "UNKNOWN",
+        summary: "该查询的基线或重测证据为模拟数据（mock），前后变化由模拟生成，不代表真实 AI 回答的变化，不提取指标变化观察。",
       });
     } else if (outcome.comparisonStatus === "MISSING_RETEST_EVIDENCE") {
       candidates.push({
@@ -318,6 +325,16 @@ export class LearningService {
     }
 
     // 6. 幂等持久化 (Deterministic Upsert on Unique Key)
+    if (outcome.comparisonStatus === SYNTHETIC_EVIDENCE) {
+      // Metric observations stored before the outcome was reclassified describe a mock delta.
+      await this.db.client.learningObservation.deleteMany({
+        where: {
+          outcomeAttributionId: attribution.id,
+          observationVersion: version,
+          observationType: { notIn: candidates.map((cand) => cand.type) },
+        },
+      });
+    }
     const createdObservations = [];
     for (const cand of candidates) {
       const row = await this.db.client.learningObservation.upsert({
