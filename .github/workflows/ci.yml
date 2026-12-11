@@ -54,10 +54,11 @@ jobs:
       - run: pnpm test:unit
       - name: agent eval
         run: pnpm --filter @geo/agent eval -- --check
-      - name: monitor-task e2e (includes concurrent Idempotency-Key)
+      - name: API e2e (all suites, mock providers only)
         env:
           TEST_DATABASE_URL: postgresql://geo:geo_test_password@localhost:5432/geo_test
-        run: pnpm --filter @geolens/api exec jest --config ./test/jest-e2e.json --runInBand monitor-tasks
+          ENABLE_REAL_PROVIDERS: "false"
+        run: pnpm test:e2e
       - name: typecheck
         run: pnpm typecheck
       - name: lint
