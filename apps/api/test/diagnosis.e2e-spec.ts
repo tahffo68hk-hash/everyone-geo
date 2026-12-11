@@ -390,6 +390,51 @@ describe("Diagnosis M7A e2e", () => {
     expect(visibility.queryCount).toBe(3);
     expect(sample.summary).toContain("仅包含 4 个已分析测试问题");
     expect(sample.queryCount).toBe(4);
+    ids.reportCustom = report.body.id;
+    ids.diagCustom = diagnosis.body.id;
+  });
+
+  it("修复前生成的旧口径诊断不被幂等复用：重新生成后显示报告口径的数字", async () => {
+    // Simulate a row written before the scope fix: no sampleScope marker, counts that include brand-naming CUSTOM questions.
+    const stripMarker = async (id: string) => {
+      const row = await prisma.diagnosisRun.findUniqueOrThrow({ where: { id } });
+      const { sampleScope: _drop, ...rest } = row.metadata as Record<string, unknown>;
+      await prisma.diagnosisRun.update({ where: { id }, data: { metadata: rest as never } });
+    };
+    await stripMarker(ids.diagCustom);
+    await prisma.diagnosisFinding.updateMany({
+      where: { diagnosisRunId: ids.diagCustom, findingType: "LOW_VISIBILITY" },
+      data: { summary: "6 个已分析测试问题中，品牌仅在 2 个回答中被提及" },
+    });
+
+    const oldGet = await owner.get(`/diagnoses/${ids.diagCustom}`).expect(200);
+    expect(oldGet.body.staleSampleScope).toBe(true);
+
+    const regenerated = await makeDiagnosis(ids.reportCustom);
+    expect(regenerated.status).toBe(201);
+    expect(regenerated.body.id).not.toBe(ids.diagCustom);
+    expect(regenerated.body.reused).toBeUndefined();
+    expect(regenerated.body.staleSampleScope).toBe(false);
+    const fresh = await owner.get(`/diagnoses/${regenerated.body.id}/findings`).expect(200);
+    const visibility = fresh.body.findings.find((x: any) => x.findingType === "LOW_VISIBILITY");
+    expect(visibility.summary).toContain("4 个已分析测试问题中，品牌仅在 1 个回答中被提及");
+
+    const again = await makeDiagnosis(ids.reportCustom);
+    expect(again.body.id).toBe(regenerated.body.id);
+    expect(again.body.reused).toBe(true);
+
+    const list = await owner.get(`/reports/${ids.reportCustom}/diagnoses`).expect(200);
+    expect(list.body.map((x: any) => [x.id, x.staleSampleScope])).toEqual([
+      [regenerated.body.id, false],
+      [ids.diagCustom, true],
+    ]);
+
+    // A pre-fix row for a report without excluded CUSTOM questions has the same counts, so it is still reused.
+    await stripMarker(ids.diagDemo);
+    const demo = await makeDiagnosis(ids.reportDemo);
+    expect(demo.body.id).toBe(ids.diagDemo);
+    expect(demo.body.reused).toBe(true);
+    expect(demo.body.staleSampleScope).toBe(false);
   });
 
   it("m6b report（竞品集）：CRTA + COMPETITOR_DOMINANCE 触发", async () => {

@@ -27,6 +27,12 @@ import { CreateDiagnosisDto } from "./dto/create-diagnosis.dto";
  */
 type JsonValue = Prisma.InputJsonValue;
 const logger = new Logger("DiagnosisService");
+// Rows without this marker predate the report-aligned sample scope and may count brand-naming CUSTOM questions.
+const SAMPLE_SCOPE = "METRIC_ELIGIBLE";
+
+function hasSampleScopeMarker(run: { metadata: unknown }): boolean {
+  return (run.metadata as { sampleScope?: unknown } | null)?.sampleScope === SAMPLE_SCOPE;
+}
 
 interface ReportLike {
   id: string; projectId: string; benchmarkRunId: string;
@@ -62,7 +68,7 @@ export class DiagnosisService {
       },
       orderBy: { createdAt: "desc" },
     });
-    if (existing) {
+    if (existing && !(await this.hasStaleSampleScope(existing))) {
       logger.log(JSON.stringify({ event: "diagnosis_idempotent_hit", diagnosisRunId: existing.id, reportId: report.id, diagnosisVersion: DIAGNOSIS_VERSION, secondaryReportId: secondaryId }));
       return this.presentRun(existing, { reused: true });
     }
@@ -103,6 +109,7 @@ export class DiagnosisService {
             comparisonVerdict,
             engineDurationMs: Date.now() - started,
             generatedBy: "m7a-diagnosis-v2",
+            sampleScope: SAMPLE_SCOPE,
             note: "阈值属 GeoLens internal heuristic（geolens-diagnosis-v2）；样本口径排除品牌校验问题，非行业标准、非 LLM 因果推断。",
           } as JsonValue,
           generatedAt,
@@ -159,12 +166,17 @@ export class DiagnosisService {
       orderBy: [{ generatedAt: "desc" }, { createdAt: "desc" }],
       include: { _count: { select: { findings: true } } },
     });
-    return rows.map(row => this.presentRun(row, { withFindingCount: true }));
+    const stale = rows.length > 0 && !rows.every(row => hasSampleScopeMarker(row))
+      ? await this.reportScopeChanged(report.id)
+      : false;
+    return rows.map(row => this.presentRun(row, {
+      withFindingCount: true, staleSampleScope: stale && !hasSampleScopeMarker(row),
+    }));
   }
 
   async get(userId: string, id: string) {
     const run = await this.runForUser(userId, id);
-    return this.presentRun(run);
+    return this.presentRun(run, { staleSampleScope: await this.hasStaleSampleScope(run) });
   }
 
   async findings(userId: string, id: string) {
@@ -179,7 +191,10 @@ export class DiagnosisService {
       (severityWeight[b.severity] ?? 0) - (severityWeight[a.severity] ?? 0)
       || b.priorityScore - a.priorityScore
       || a.createdAt.getTime() - b.createdAt.getTime());
-    return { diagnosisRun: this.presentRun(run), findings: rows.map(this.presentFinding) };
+    return {
+      diagnosisRun: this.presentRun(run, { staleSampleScope: await this.hasStaleSampleScope(run) }),
+      findings: rows.map(this.presentFinding),
+    };
   }
 
   async getFinding(userId: string, findingId: string) {
@@ -211,6 +226,35 @@ export class DiagnosisService {
     });
     if (!row) throw new NotFoundException("报告不存在或无权访问");
     return row as unknown as ReportLike;
+  }
+
+  private async hasStaleSampleScope(run: { reportId: string; metadata: unknown }): Promise<boolean> {
+    return !hasSampleScopeMarker(run) && this.reportScopeChanged(run.reportId);
+  }
+
+  /** True when the report's benchmark ran non-sanity questions that the metric scope excludes. */
+  private async reportScopeChanged(reportId: string): Promise<boolean> {
+    const report = await this.db.client.benchmarkReport.findUnique({
+      where: { id: reportId }, select: { benchmarkRunId: true },
+    });
+    if (!report) return false;
+    const benchmarkRun = await this.db.client.benchmarkRun.findUnique({
+      where: { id: report.benchmarkRunId },
+      select: { monitorTaskId: true, runQueries: { where: { sanity: false }, select: { projectQueryId: true, queryType: true, contamination: true } } },
+    });
+    if (!benchmarkRun?.monitorTaskId) return false;
+    const excluded = benchmarkRun.runQueries
+      .filter(row => !isMetricEligible({
+        queryType: row.queryType, sanity: false,
+        contamination: row.contamination as { status?: string } | null,
+      }))
+      .map(row => row.projectQueryId);
+    if (excluded.length === 0) return false;
+    const run = await this.db.client.run.findFirst({
+      where: { monitorTaskId: benchmarkRun.monitorTaskId, queryId: { in: excluded } },
+      select: { id: true },
+    });
+    return run !== null;
   }
 
   private async runForUser(userId: string, id: string) {
@@ -434,7 +478,7 @@ export class DiagnosisService {
   // ---------------------------------------------------------------
   // Present
   // ---------------------------------------------------------------
-  private presentRun(run: any, options: { withFindingCount?: boolean; reused?: boolean } = {}) {
+  private presentRun(run: any, options: { withFindingCount?: boolean; reused?: boolean; staleSampleScope?: boolean } = {}) {
     return {
       id: run.id,
       reportId: run.reportId,
@@ -448,6 +492,7 @@ export class DiagnosisService {
       metadata: run.metadata,
       ...(options.withFindingCount ? { findingCount: run._count?.findings ?? run.findingCount ?? null } : {}),
       ...(options.reused ? { reused: true } : {}),
+      staleSampleScope: options.staleSampleScope ?? false,
     };
   }
 

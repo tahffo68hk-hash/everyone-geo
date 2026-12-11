@@ -23,7 +23,7 @@ export default function RecommendationsListPage() {
   const { projectId: contextProjectId } = useProjectContext();
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState("");
-  const [rows, setRows] = useState<Array<{ run: RecRun; report: ReportRow }>>([]);
+  const [rows, setRows] = useState<Array<{ run: RecRun; report: ReportRow; staleDiagnosis: boolean }>>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -79,14 +79,14 @@ export default function RecommendationsListPage() {
     (async () => {
       try {
         const reports = await api<ReportRow[]>(`/projects/${encodeURIComponent(projectId)}/reports`);
-        const collected: Array<{ run: RecRun; report: ReportRow }> = [];
+        const collected: Array<{ run: RecRun; report: ReportRow; staleDiagnosis: boolean }> = [];
         for (const report of reports) {
           try {
-            const diags = await api<Array<{ id: string }>>(`/reports/${report.id}/diagnoses`);
+            const diags = await api<Array<{ id: string; staleSampleScope?: boolean }>>(`/reports/${report.id}/diagnoses`);
             for (const d of diags) {
               try {
                 const runs = await api<RecRun[]>(`/diagnoses/${d.id}/recommendations`);
-                for (const run of runs) collected.push({ run, report });
+                for (const run of runs) collected.push({ run, report, staleDiagnosis: d.staleSampleScope === true });
               } catch { /* 单个诊断无建议 run 时忽略 */ }
             }
           } catch { /* 单个 report 无诊断时忽略 */ }
@@ -128,7 +128,7 @@ export default function RecommendationsListPage() {
       )}
         {rows.length > 0 && (
           <section className="space-y-3">
-            {rows.map(({ run, report }) => {
+            {rows.map(({ run, report, staleDiagnosis }) => {
               const c = run.summary?.priorityCounts ?? { HIGH: 0, MEDIUM: 0, LOW: 0 };
               return (
                 <div key={run.id} className="rounded-lg border border-slate-200 bg-white p-5">
@@ -140,6 +140,9 @@ export default function RecommendationsListPage() {
                     <span className="rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-900">{formatMetricSource(report.metricSource)}</span>
                   </div>
                   <p className="mt-1 text-xs text-slate-400">来源诊断：{run.diagnosisRunId} · 生成 {new Date(run.generatedAt).toLocaleString("zh-CN", { hour12: false })}</p>
+                  {staleDiagnosis && (
+                    <p className="mt-1 text-xs text-amber-800">来源诊断按旧样本口径生成，问题数可能与报告不一致；请重新生成诊断后再生成建议。</p>
+                  )}
                   <p className="mt-2 text-sm">
                     建议 {run.summary?.recommendationCount ?? "—"} 条 · 行动项 {run.summary?.actionItemCount ?? "—"} 项 ·
                     高 <span className="font-semibold text-red-700">{c.HIGH}</span> ·
