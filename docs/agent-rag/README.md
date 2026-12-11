@@ -139,13 +139,43 @@ What did not move: four of five `hard` items and six of nine held-out paraphrase
 
 Remaining limits: an extractive reader cannot answer "mindshare gap" or "how dominant is the rival" without synonym knowledge and arithmetic. The opt-in `--llm` path is where that belongs; it has no checked-in score because no paid model was called. Retrieval misses (`hard-trailing`, `hard-dominant`) would need query rewriting or a stronger embedding model, not a reader change.
 
+### Second pass: retrieval fusion, query rewriting, reader variants (2026-12-11)
+
+Goal: fix the two retrieval misses and the remaining reader misses without fitting the 43 questions. Each change was judged end-to-end on the main set and the held-out set, and kept only if it helped without hurting held-out abstention. **None was kept**, apart from the fusion option and the ablation command that measure it.
+
+Fusion ablation (`pnpm --filter @geo/agent ablate`, full report in [fusion-ablation.md](fusion-ablation.md)):
+
+| Fusion | Main | Held-out | Main recall / precision | Held-out recall / precision |
+| --- | --- | --- | --- | --- |
+| linear α=0.5 (default) | 39/43 | 8/15 | 0.9487 / 0.7169 | 0.8889 / 0.5926 |
+| linear α=0.7 | 39/43 | 8/15 | 0.9487 / 0.7874 | 0.8889 / 0.5833 |
+| dense only | 39/43 | 8/15 | 0.9744 / 0.7041 | 0.8889 / 0.3148 |
+| BM25 only | 38/43 | 8/15 | 0.8718 / 0.6613 | 0.5556 / 0.3611 |
+| RRF k=60 | 39/43 | 8/15 | 0.9487 / 0.2553 | 1 / 0.25 |
+
+- No fusion changes task accuracy on either set.
+- α=0.7 improves precision on the main set only, so the default stays at 0.5.
+- Dense-only scoring brings `hard-dominant`'s gold doc into the kept set (recall 0.9744), but the reader still cannot answer it, and held-out precision halves.
+- RRF keeps far more documents, because the reader's keep-cutoff (0.72 of the top score) assumes the linear score scale.
+
+`hard-trailing` was not retrieved by any ranker tried. The best gold rank was 7, from max sentence-level cosine, and that ranker lowered held-out MRR from 0.648 to 0.594.
+
+Query rewriting: resolving role phrases ("the monitored brand", "the rival") to Lumenote / Northstar Notes dropped the main set to 38/43. It turned "Who is the tracked competitor of Lumenote?" into "Who is Northstar Notes of Lumenote?". `hard-dominant` still missed retrieval. Reverted.
+
+Reader variants, both reverted:
+- Suffix stemming in the overlap gate: no change on either set or either backend.
+- Choosing the semantically closest kept sentence before the lexical gate: no change. For `ho-export-unhappy`, MiniLM's closest sentence is still "Lumenote export supports PDF only."
+
+What this says: the remaining misses are vocabulary gaps. Examples are suggest/recommendation, ship/launched, seat/user, early/position, 口碑/visibility, dominant/share of voice, and trailing/visibility. Neither lexical overlap nor all-MiniLM-L6-v2 bridges them on this corpus. The next real step is a stronger reader (the opt-in `--llm` path) or a stronger embedding model. More tuning of this pipeline is not it.
+
 ```bash
 pnpm --filter @geo/agent eval -- --check                  # main set, floors enforced
 pnpm --filter @geo/agent eval -- --set holdout            # held-out, report only
 pnpm --filter @geo/agent eval -- --embedding hash --check # lexical baseline
+pnpm --filter @geo/agent ablate                           # fusion ablation, both sets
 ```
 
-Reports from this branch: [sample-report.md](sample-report.md), [holdout-report.md](holdout-report.md).
+Reports from this branch: [sample-report.md](sample-report.md), [holdout-report.md](holdout-report.md), [fusion-ablation.md](fusion-ablation.md).
 
 ## How to read the report
 

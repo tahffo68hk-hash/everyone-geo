@@ -11,5 +11,6 @@ pnpm --filter @geo/agent test
 pnpm --filter @geo/agent eval -- --check
 pnpm --filter @geo/agent eval -- --embedding hash --check
 pnpm --filter @geo/agent eval -- --set holdout
+pnpm --filter @geo/agent ablate
 pnpm --filter @geo/agent loadtest
 ```

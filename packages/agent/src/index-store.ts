@@ -9,6 +9,14 @@ export type SearchHit = {
   bm25: number;
 };
 
+/**
+ * How dense and BM25 scores combine. `linear` is `alpha * cosine + (1 - alpha) * bm25 / max(bm25)`.
+ * `rrf` is reciprocal rank fusion, rescaled so the best possible document scores 1.
+ */
+export type Fusion = { kind: 'linear'; alpha: number } | { kind: 'rrf'; k: number };
+
+export const DEFAULT_FUSION: Fusion = { kind: 'linear', alpha: 0.5 };
+
 const BM25_K1 = 1.2;
 const BM25_B = 0.75;
 const HASH_MODEL = 'fnv1a-hashing-trick-128';
@@ -32,6 +40,7 @@ export class KnowledgeIndex {
     private readonly embedder: Embedder,
     private readonly df: Map<string, number>,
     private readonly avgLength: number,
+    private readonly fusion: Fusion = DEFAULT_FUSION,
   ) {}
 
   static async create(options: {
@@ -40,11 +49,12 @@ export class KnowledgeIndex {
     env?: NodeJS.ProcessEnv;
     fetchImpl?: typeof fetch;
     embedder?: Embedder;
+    fusion?: Fusion;
   } = {}): Promise<KnowledgeIndex> {
     const docs = options.docs ?? CORPUS;
     const embedder = options.embedder ?? await createEmbedder(options);
     const vectors = await embedder.embedMany(docs.map(docText));
-    return KnowledgeIndex.fromVectors(docs, embedder, vectors);
+    return KnowledgeIndex.fromVectors(docs, embedder, vectors, options.fusion);
   }
 
   /** Synchronous hashing-trick index for the lexical baseline and the in-process load microbenchmark. */
@@ -53,7 +63,7 @@ export class KnowledgeIndex {
     return KnowledgeIndex.fromVectors(docs, embedder, docs.map(doc => hashEmbed(docText(doc))));
   }
 
-  private static fromVectors(docs: CorpusDoc[], embedder: Embedder, vectors: Float64Array[]): KnowledgeIndex {
+  private static fromVectors(docs: CorpusDoc[], embedder: Embedder, vectors: Float64Array[], fusion?: Fusion): KnowledgeIndex {
     const stats = docs.map((doc, index) => {
       const list = tokens(docText(doc));
       const tf = new Map<string, number>();
@@ -65,7 +75,7 @@ export class KnowledgeIndex {
       for (const token of row.tf.keys()) df.set(token, (df.get(token) ?? 0) + 1);
     }
     const total = stats.reduce((sum, row) => sum + row.length, 0);
-    return new KnowledgeIndex(stats, embedder, df, stats.length ? total / stats.length : 0);
+    return new KnowledgeIndex(stats, embedder, df, stats.length ? total / stats.length : 0, fusion);
   }
 
   get size(): number {
@@ -103,13 +113,8 @@ export class KnowledgeIndex {
       bm25: this.bm25(row, queryTerms),
       cosine: cosine(queryVector, row.vector),
     }));
-    const maxBm25 = raw.reduce((max, row) => Math.max(max, row.bm25), 0);
-    const ranked = raw.map(row => ({
-      doc: row.doc,
-      cosine: row.cosine,
-      bm25: row.bm25,
-      score: 0.5 * row.cosine + 0.5 * (maxBm25 > 0 ? row.bm25 / maxBm25 : 0),
-    }));
+    const fused = fuse(raw, this.fusion);
+    const ranked = raw.map((row, index) => ({ doc: row.doc, cosine: row.cosine, bm25: row.bm25, score: fused[index] }));
     ranked.sort((a, b) => b.score - a.score || a.doc.id.localeCompare(b.doc.id));
     return ranked.slice(0, k);
   }
@@ -127,6 +132,26 @@ export class KnowledgeIndex {
     }
     return score;
   }
+}
+
+function fuse(rows: { cosine: number; bm25: number }[], fusion: Fusion): number[] {
+  if (fusion.kind === 'linear') {
+    const maxBm25 = rows.reduce((max, row) => Math.max(max, row.bm25), 0);
+    return rows.map(row => fusion.alpha * row.cosine + (1 - fusion.alpha) * (maxBm25 > 0 ? row.bm25 / maxBm25 : 0));
+  }
+  const rankOf = (values: number[]) => {
+    const order = values.map((value, index) => ({ value, index })).sort((a, b) => b.value - a.value);
+    const ranks = new Array<number>(values.length);
+    order.forEach((row, rank) => { ranks[row.index] = rank; });
+    return ranks;
+  };
+  const dense = rankOf(rows.map(row => row.cosine));
+  const lexical = rankOf(rows.map(row => row.bm25));
+  const best = 2 / (fusion.k + 1);
+  return rows.map((row, index) => {
+    const lexicalPart = row.bm25 > 0 ? 1 / (fusion.k + 1 + lexical[index]) : 0;
+    return (1 / (fusion.k + 1 + dense[index]) + lexicalPart) / best;
+  });
 }
 
 function docText(doc: CorpusDoc): string {

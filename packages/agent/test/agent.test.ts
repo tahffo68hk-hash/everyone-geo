@@ -4,6 +4,7 @@ import { BrandAgent, openSession } from '../src/agent';
 import { cosine, embed } from '../src/text';
 import { createEmbedder, resolveEmbeddingBackend } from '../src/embeddings';
 import { KnowledgeIndex } from '../src/index-store';
+import { FUSION_VARIANTS, runFusionAblation } from '../src/eval/ablate';
 import { EVAL_CASES, HOLDOUT_CASES } from '../src/eval/dataset';
 import { assertEvalFloors, runEval } from '../src/eval/run';
 import { runLoadTest } from '../src/loadtest';
@@ -124,6 +125,28 @@ test('MiniLM index vectors are identical across builds', async () => {
     runs.push((await index.search(question, 22)).map(hit => `${hit.doc.id}:${hit.score}`).join('|'));
   }
   assert.equal(new Set(runs).size, 1);
+});
+
+test('fusion option keeps the default linear score and bounds RRF to [0, 1]', async () => {
+  const question = 'What was Lumenote share of voice?';
+  const linear = await KnowledgeIndex.create({ backend: 'minilm' });
+  const hits = await linear.search(question, 22);
+  const maxBm25 = Math.max(...hits.map(hit => hit.bm25));
+  for (const hit of hits) assert.ok(Math.abs(hit.score - (0.5 * hit.cosine + 0.5 * hit.bm25 / maxBm25)) < 1e-12);
+  const rrf = await KnowledgeIndex.create({ backend: 'minilm', fusion: { kind: 'rrf', k: 60 } });
+  const fused = await rrf.search(question, 22);
+  assert.ok(fused.every(hit => hit.score > 0 && hit.score <= 1));
+  assert.equal(fused[0].doc.id, 'lumenote-sov');
+});
+
+test('fusion ablation runs the full eval per variant and its default row matches the default eval', async () => {
+  const now = new Date('2026-12-08T00:00:00.000Z');
+  const rows = await runFusionAblation(now);
+  assert.equal(rows.length, FUSION_VARIANTS.length * 2);
+  const defaultMain = rows.find(row => row.variant.includes('(default)') && row.caseSet === 'main');
+  const report = await runEval({ now });
+  assert.equal(defaultMain?.passed, report.passed);
+  assert.deepEqual(defaultMain?.failures, report.failures.map(row => row.id));
 });
 
 test('held-out set is report-only and keeps its misses visible', async () => {

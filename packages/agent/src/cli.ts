@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { BrandAgent } from './agent';
 import { resolveEmbeddingBackend, type EmbeddingBackendName } from './embeddings';
+import { formatAblationMarkdown, runFusionAblation } from './eval/ablate';
 import { assertEvalFloors, formatEvalMarkdown, runEval, type CaseSet } from './eval/run';
 import { formatLoadMarkdown, runLoadTest } from './loadtest';
 import { buildChatRequest, completeChat, resolveSynthesizerMode } from './synthesizer';
@@ -50,6 +51,18 @@ async function main(): Promise<void> {
     }
     return;
   }
+  if (command === 'ablate') {
+    const rows = await runFusionAblation();
+    process.stdout.write(formatAblationMarkdown(rows));
+    const out = flagValue(args, '--out');
+    if (out) {
+      const path = resolve(out);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, JSON.stringify(rows, null, 2));
+      process.stderr.write(`\nWrote ${path}\n`);
+    }
+    return;
+  }
   if (command === 'loadtest') {
     const durationMs = numberFlag(args, '--duration', 2000);
     const concurrency = numberFlag(args, '--concurrency', 8);
@@ -72,7 +85,7 @@ async function main(): Promise<void> {
     process.stdout.write(`${JSON.stringify({ local: local.answer, live: text, embedding: agent.embedding }, null, 2)}\n`);
     return;
   }
-  process.stderr.write('Usage: cli.ts eval [--check] [--llm] [--set main|holdout] [--embedding minilm|hash|openai] [--out file] | loadtest [--duration ms] [--concurrency n] | live [--question text]\n');
+  process.stderr.write('Usage: cli.ts eval [--check] [--llm] [--set main|holdout] [--embedding minilm|hash|openai] [--out file] | ablate [--out file] | loadtest [--duration ms] [--concurrency n] | live [--question text]\n');
   process.exitCode = 1;
 }
 
