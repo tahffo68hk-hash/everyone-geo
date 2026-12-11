@@ -7,7 +7,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/main.js",
-    "test": "node --require ../../packages/database/scripts/test-env.cjs --import tsx --test test/*.test.ts",
+    "test": "node --require ../../packages/database/scripts/test-env.cjs --import tsx --test --test-concurrency=1 test/*.test.ts",
     "acceptance": "node --require ../../packages/database/scripts/test-env.cjs --import tsx e2e/acceptance.mts",
     "acceptance:m4": "node --require ../../packages/database/scripts/test-env.cjs --import tsx e2e/acceptance-m4.mts"
   },
