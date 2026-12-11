@@ -88,16 +88,64 @@ EMBEDDING_BACKEND=openai ENABLE_REAL_PROVIDERS=true EMBEDDING_API_KEY=... \
 
 `openai` is off unless you set the backend. A missing flag throws `REAL_PROVIDERS_DISABLED` instead of silently using MiniLM.
 
-### Retrieval before / after
+### Retrieval before / after (2026-12-08)
 
-Same 43 questions, extractive reader, this host (Linux, 4 vCPU, Node v22.23.5), 2026-12-08. Task accuracy does not move: the reader still copies a sentence or abstains, and the five `hard` paraphrases do not contain the gold span in the chosen sentence. Recall does move, because MiniLM keeps a semantic hit that the hashing-trick expansion used to drop.
+Same 43 questions, extractive reader, 2026-12-08 host. MiniLM raised mean recall from 0.9231 (`hash`) to 0.9487 and left task accuracy at 38/43. That MiniLM number was not stable; see the next section.
 
-| Backend | Accuracy | Mean recall | Mean precision | Latency mean / p95 | Index init |
-| --- | --- | --- | --- | --- | --- |
-| `hash` (baseline) | 0.8837 (38/43) | 0.9231 | 0.6955 | 0.300 / 1.254 ms | 1.7 ms |
-| `minilm` (default) | 0.8837 (38/43) | 0.9487 | 0.7041 | 2.563 / 6.686 ms | 343.2 ms |
+### Hard-slice investigation (2026-12-11)
 
-Direct check, not the full agent: `这家笔记厂商口碑怎么样？` ranks `lumenote-visibility-zh` first under MiniLM and not under the hashing trick. The extractive reader still abstains, so that case stays in the failure list. Fact, definition, memory, compare, tool, and abstain stay at 1 on both backends.
+Measured on a Linux 4 vCPU host, Node v22.24.0. Every row below was run at least three times and gave identical per-case results unless it says otherwise.
+
+**1. The MiniLM eval was non-deterministic.** On unchanged `main`, 10 runs gave 38/43 nine times and 37/43 once. The 37 run failed `fact-workflow`, which drops fact accuracy below 1, so `--check` exits non-zero. One run also gave recall 0.9231, and another gave precision 0.7425. The cause is the int8 model: it quantizes activations at run time, and multi-threaded kernels plus padded corpus batches changed document vectors between runs (up to 0.05 per component versus one text at a time). Fix: embed one text per call on one ONNX thread. Corpus init is still about 0.4 s.
+
+**2. Where the five `hard` misses happen.** Each failure in the report now has a `missStage`. `retrieval` means a gold document was not among the kept documents. `reader` means every gold document was kept and the answer step still missed.
+
+| Case | Gold doc rank (MiniLM, full corpus) | Stage | Why |
+| --- | --- | --- | --- |
+| `hard-trailing` | 12 | retrieval | "trailing the category leader" has no lexical or strong semantic link to the visibility sentence |
+| `hard-dominant` | 6 | retrieval | "monitored brand" pulls `lumenote-overview` to the top through BM25 |
+| `hard-perception` | 2 (kept) | reader | Gold sentence shares one content word ("export"); the reader required two |
+| `hard-zh-paraphrase` | 1 (kept) | reader | 口碑 (reputation) shares no token with the visibility sentence; the gold label (62%) is itself debatable |
+| `hard-mindshare` | 2 (kept) | reader | "mindshare gap" needs a synonym (share of voice) and the gap tool; the planner only triggers on "percentage points" |
+
+So under MiniLM, 2 misses are retrieval and 3 are reader.
+
+**3. Local scorers that did not justify a threshold.** Before changing the reader, I checked whether a sentence-level score separates answerable paraphrases from questions that should abstain:
+
+- MiniLM cosine: the correct `hard-perception` sentence scores 0.504. The top sentence for `abstain-revenue` ("Lumenote launched in 2021.") scores 0.665.
+- `Xenova/ms-marco-MiniLM-L-6-v2` cross-encoder: wrong top sentences for held-out abstain questions score 4.65 (churn) and 5.04 (founder). Correct held-out paraphrases score 0.12 to 2.85.
+
+A threshold on either score would trade correct abstentions for paraphrase hits, so neither became the gate.
+
+**4. What changed in the reader.**
+
+- Ties on lexical overlap break by the document's retrieval score, not by doc id.
+- A brand name alone is not evidence: a sentence must share at least one non-brand content word with the question.
+- On dense backends only, when no sentence passes the lexical gate, the reader may return the kept sentence that is closest to the question in MiniLM space. That sentence must still share a non-brand word with the question and have cosine at least 0.4. The `hash` backend skips this.
+
+**5. Held-out set.** `--set holdout` has 15 questions (9 paraphrases, 6 that should abstain). It was written before any reader change and is report-only. Its baseline failures were visible while the brand-name rule was written, so it is a weaker check than a blind set.
+
+| Config | Main 43 | `hard` | Mean recall | Mean precision | Held-out 15 | Latency mean / p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `main`, MiniLM | 37–38 (varies by run) | 0/5 | 0.9231–0.9487 | 0.7169–0.7425 | n/a | 2.5 / 4.4–6.2 |
+| + deterministic embedder | 38 (0.8837) | 0/5 | 0.9487 | 0.7169 | 7 (0.4667) | 2.4 / 4.4 |
+| + reader changes (this branch) | 39 (0.907) | 1/5 | 0.9487 | 0.7169 | 8 (0.5333) | 4.0 / 11–13 |
+| `hash`, before | 38 (0.8837) | 0/5 | 0.9231 | 0.6955 | 7 (0.4667) | 0.4 / 1.6 |
+| `hash`, this branch | 38 (0.8837) | 0/5 | 0.9231 | 0.6955 | 8 (0.5333) | 0.4 / 1.4 |
+
+What moved: `hard-perception` now passes through the dense fallback. On the held-out set, `ho-abstain-founder` ("Who founded Northstar Notes?") now abstains instead of answering "Northstar Notes is the tracked competitor of Lumenote." The dense fallback did not fire on any held-out question. Its cosine floor is 0.4, set before this sweep. 0.3 and 0.5 give the same results on both sets, and 0.6 loses `hard-perception`. The margin is thin, so this is one fixed case, not a tuned paraphrase capability.
+
+What did not move: four of five `hard` items and six of nine held-out paraphrases still fail. `ho-abstain-churn` still answers with the recommendation rate, because "rate" is a real shared word. Recall did not change, because no retrieval code changed. The reader fallback adds latency (sentence vectors are cached per index).
+
+Remaining limits: an extractive reader cannot answer "mindshare gap" or "how dominant is the rival" without synonym knowledge and arithmetic. The opt-in `--llm` path is where that belongs; it has no checked-in score because no paid model was called. Retrieval misses (`hard-trailing`, `hard-dominant`) would need query rewriting or a stronger embedding model, not a reader change.
+
+```bash
+pnpm --filter @geo/agent eval -- --check                  # main set, floors enforced
+pnpm --filter @geo/agent eval -- --set holdout            # held-out, report only
+pnpm --filter @geo/agent eval -- --embedding hash --check # lexical baseline
+```
+
+Reports from this branch: [sample-report.md](sample-report.md), [holdout-report.md](holdout-report.md).
 
 ## How to read the report
 
@@ -106,6 +154,7 @@ Direct check, not the full agent: `这家笔记厂商口碑怎么样？` ranks `
 - **Tool-call rate** is the share of cases with at least one tool call. The agent searches before it abstains, so this stays at 1.
 - **Latency** is in-process time for the case, including setup turns and local embedding. It is not a chat round trip. `indexInitMs` is model load and document embedding, kept out of the per-case latency.
 - **By category:** `fact`, `definition`, `memory`, `compare`, `tool`, and `abstain` should be 1 on the extractive path. `hard` is the paraphrase gap for that reader.
+- **Stage** on a failure is `retrieval` (a gold document was not kept) or `reader` (all gold documents were kept). **Reader** on a result is `lexical`, `semantic` (dense fallback), `tool`, or `abstain`.
 - A red `fact` row is a regression.
 
 ## Load numbers

@@ -17,14 +17,26 @@ Unit coverage: `packages/queue/test/dead-letter.test.ts`.
 
 `POST /monitor-tasks` accepts `Idempotency-Key` (8–128 characters: letters, digits, `.`, `_`, `:`, `-`).
 
-- The key and a sha256 of the canonical payload (`projectId`, sorted `queryIds`, sorted `engineIds`) are stored on `MonitorTask.metadata`.
+- The key is stored in `MonitorTask.idempotencyKey` with a unique index on `(projectId, idempotencyKey)`. A sha256 of the canonical payload (`projectId`, sorted `queryIds`, sorted `engineIds`) is stored on `MonitorTask.metadata`.
 - The same key and the same payload return the original task with `idempotencyReplay: true` and do not create another row.
 - The same key with a different payload returns 409.
-- A missing or blank header keeps the old create behavior.
+- A missing or blank header keeps the old create behavior. Rows without a key are not constrained, because Postgres unique indexes allow many nulls.
 
-Implementation: `packages/queue/src/idempotency.ts`, `apps/api/src/monitor-tasks/monitor-tasks.service.ts`.
+Implementation: `packages/queue/src/idempotency.ts`, `apps/api/src/monitor-tasks/monitor-tasks.service.ts`, migration `20261211170000_monitor_task_idempotency_key`.
 
-Limit: the lookup is read-then-insert. Two requests with the same key in the same instant can both miss and both insert, because there is no unique index on the JSON key. Sequential retries (the usual client case) replay correctly.
+Concurrent duplicates: the service still reads first, which is the fast path for ordinary retries. If two requests both miss, the database decides. The losing insert waits for the winner's commit, fails with Prisma `P2002`, re-reads the committed task, and replays it, or returns 409 if its payload differs.
+
+Before this change the lookup was read-then-insert on a JSON path with no constraint. In the e2e test below, 10 concurrent same-key requests created 8 tasks.
+
+Proof: `apps/api/test/monitor-tasks.e2e-spec.ts`, `describe("Idempotency-Key")`, against real Postgres:
+
+- sequential replay, reordered ids still replay, different payload returns 409, invalid key returns 400
+- 5 rounds of 10 concurrent same-key, same-payload requests: one task and one set of runs per round, every response has the same id, exactly one `idempotencyReplay: false`
+- 10 concurrent same-key requests split across two payloads: one task; same-payload responses replay it, the others get 409
+
+Five repeated runs passed. In each, 43–47 duplicate requests were resolved through the `P2002` path, not the read-first path, so the race does occur and the constraint is what handles it. CI runs this file (`monitor-task e2e` step).
+
+Scope of the guarantee: one task per `(projectId, key)`. It does not cover replays after the task row is deleted, keys reused across projects (each project gets its own task), or Redis enqueue. Enqueue is still at-least-once through `dispatchPendingRuns` and worker reconciliation.
 
 ## Structured logs
 

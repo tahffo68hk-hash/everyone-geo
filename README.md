@@ -83,7 +83,7 @@ pnpm typecheck
 pnpm lint
 ```
 
-CI runs `pnpm test:unit`, the brand-visibility eval (`pnpm --filter @geo/agent eval -- --check`), `pnpm typecheck`, and `pnpm lint` with no `|| true`. Typecheck is `tsc --noEmit` in each package. Root `pnpm lint` runs `next lint` in `apps/web` (`next/core-web-vitals`).
+CI runs `pnpm test:unit`, the brand-visibility eval (`pnpm --filter @geo/agent eval -- --check`), the monitor-task e2e against Postgres (including concurrent `Idempotency-Key` submits), `pnpm typecheck`, and `pnpm lint` with no `|| true`. The rest of the API e2e suite is not in CI. Typecheck is `tsc --noEmit` in each package. Root `pnpm lint` runs `next lint` in `apps/web` (`next/core-web-vitals`).
 
 ### Interview slices
 
