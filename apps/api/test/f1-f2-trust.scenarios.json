@@ -106,7 +106,7 @@
       "cleanup": [
         "清理 ATT_M、PUB_A 与关联合成资产；恢复测试 seed 状态。"
       ],
-      "expectedCurrentFailure": true,
+      "expectedCurrentFailure": false,
       "harnessGap": "PublicationAttempt 完整字段及真实核验适配器缺失；需 LOC-003/004 在 fake fixture 定义来源和平台回执语义。"
     },
     {

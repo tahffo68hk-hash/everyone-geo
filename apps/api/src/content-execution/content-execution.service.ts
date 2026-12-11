@@ -2033,6 +2033,27 @@ export class ContentExecutionService implements OnModuleDestroy {
    * 解析并严格校验对外真实发布时间 (actualPublishedAt)
    * 必须是有明确时区的有效 ISO 字符串，日历有效，且不得晚于服务器当前时间
    */
+  /**
+   * PLATFORM_CONFIRMED 只能来自真实平台连接器的成功回执（publisher=real）。
+   * Mock 发布（publisher=mock）与人工辅助回填（publisher=manual_assisted）都不是平台回执。
+   */
+  private assertPlatformReceipt(
+    attempts: Array<{ status: string; publisher: string; externalId: string | null; externalUrl: string | null }>,
+  ) {
+    const looksFake = (value: string | null) => {
+      const v = (value ?? "").toLowerCase();
+      return v.includes("mock") || v.includes("fake") || v.includes("localhost");
+    };
+    const receipt = attempts.find(
+      (a) => a.status === "PUBLISHED" && a.publisher === "real" && !looksFake(a.externalId) && !looksFake(a.externalUrl),
+    );
+    if (!receipt) {
+      throw new BadRequestException(
+        "缺少真实平台连接器的发布回执（Mock 发布与人工辅助回填都不是平台回执），无法标记为 PLATFORM_CONFIRMED",
+      );
+    }
+  }
+
   private validateAndParseActualPublishedAt(
     rawTime?: string | null,
     serverNow: Date = new Date(),
@@ -2094,12 +2115,8 @@ export class ContentExecutionService implements OnModuleDestroy {
       dto.verificationNote,
     );
 
-    // 平台确认防伪造：若声明 PLATFORM_CONFIRMED，必须有成功发布的 Attempt 或状态
     if (dto.verificationStatus === "PLATFORM_CONFIRMED") {
-      const hasSuccessAttempt = pub.attempts.some((a) => a.status === "PUBLISHED");
-      if (!hasSuccessAttempt && pub.status !== "PUBLISHED") {
-        throw new BadRequestException("缺少有效的发布成功执行状态，无法标记为 PLATFORM_CONFIRMED");
-      }
+      this.assertPlatformReceipt(pub.attempts);
     }
 
     // 幂等防护：同 idempotencyKey 或完全相同的 (publicationId, canonicalUrl / externalAssetId)
@@ -2305,25 +2322,10 @@ export class ContentExecutionService implements OnModuleDestroy {
       if (!dto.publicationId) {
         throw new BadRequestException("手工录入资产尚未对接外部平台真实回执，不能直接标记为 PLATFORM_CONFIRMED");
       }
-      const pub = await this.db.client.publication.findUnique({
-        where: { id: dto.publicationId },
-        include: { attempts: true },
+      const attempts = await this.db.client.publicationAttempt.findMany({
+        where: { publicationId: dto.publicationId },
       });
-      const successfulAttempt = pub?.attempts.find((a) => a.status === "PUBLISHED");
-      if (!successfulAttempt || successfulAttempt.publisher === "mock") {
-        throw new BadRequestException("缺少有效的平台发布回执（Mock 无法作为真实平台回执），无法标记为 PLATFORM_CONFIRMED");
-      }
-      const attemptExtId = (successfulAttempt.externalId ?? "").toLowerCase();
-      const attemptExtUrl = (successfulAttempt.externalUrl ?? "").toLowerCase();
-      if (
-        attemptExtId.includes("mock") ||
-        attemptExtId.includes("fake") ||
-        attemptExtUrl.includes("mock") ||
-        attemptExtUrl.includes("fake") ||
-        attemptExtUrl.includes("localhost")
-      ) {
-        throw new BadRequestException("平台发布回执为 Mock/Fake 测试数据，无法标记为 PLATFORM_CONFIRMED");
-      }
+      this.assertPlatformReceipt(attempts);
     }
 
     // 幂等防护

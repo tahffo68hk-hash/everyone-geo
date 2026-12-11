@@ -297,6 +297,16 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
         },
       });
       publicationId = pub.id;
+      await prisma.client.publicationAttempt.create({
+        data: {
+          publicationId: pub.id,
+          idempotencyKey: `m10f-receipt-1-${Date.now()}`,
+          channel: "WECHAT",
+          status: "PUBLISHED",
+          publisher: "real",
+          externalUrl: canonicalUrl,
+        },
+      });
 
       expect(queryQ1Id).toBeDefined();
       expect(campaignId).toBeDefined();
