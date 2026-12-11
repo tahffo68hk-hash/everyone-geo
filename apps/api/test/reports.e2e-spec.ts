@@ -241,24 +241,28 @@ describe("Reports M6C e2e", () => {
   });
 
   // ---------------- Model Identity（Evidence 落库 / legacy 不伪造 / immutable） ----------------
+  // geo_test is shared across suites and Evidence is immutable (cannot be cleaned up), so identity
+  // assertions must only look at rows this suite created.
+  const ownEvidence = () => ({ run: { query: { projectId: { in: [ids.projectA, ids.projectB] } } } });
+
   it("Model identity：requested≠response 正常落库；mock 常量；legacy 行不伪造", async () => {
     const real = await prisma.evidence.findFirst({
-      where: { provider: "deepseek", requestedModel: { not: null } },
+      where: { ...ownEvidence(), provider: "deepseek", requestedModel: { not: null } },
       select: { requestedModel: true, responseModel: true, model: true },
     });
     expect(real?.requestedModel).toBe("deepseek-chat");
     expect(real?.responseModel).toBe("deepseek-v4-flash");
     expect(real?.requestedModel).not.toBe(real?.responseModel);
-    const mockRow = await prisma.evidence.findFirst({ where: { provider: "mock", requestedModel: { not: null } }, select: { requestedModel: true, responseModel: true } });
+    const mockRow = await prisma.evidence.findFirst({ where: { ...ownEvidence(), provider: "mock", requestedModel: { not: null } }, select: { requestedModel: true, responseModel: true } });
     expect(mockRow?.requestedModel).toBe("geolens-mock");
     expect(mockRow?.responseModel).toBe("geolens-mock");
-    const legacy = await prisma.evidence.findFirst({ where: { requestedModel: null }, select: { requestedModel: true, responseModel: true } });
+    const legacy = await prisma.evidence.findFirst({ where: { ...ownEvidence(), requestedModel: null }, select: { requestedModel: true, responseModel: true } });
     expect(legacy?.requestedModel).toBeNull();
     expect(legacy?.responseModel).toBeNull(); // 历史不伪造（UI 显示「历史记录未保存」）
   });
 
   it("Evidence immutable 不因 M6C 新字段被破坏（UPDATE 被 trigger 拒绝）", async () => {
-    const legacy = await prisma.evidence.findFirst({ where: { requestedModel: null } });
+    const legacy = await prisma.evidence.findFirst({ where: { ...ownEvidence(), requestedModel: null } });
     await expect(prisma.evidence.update({ where: { id: legacy!.id }, data: { responseModel: "hack" } })).rejects.toThrow(/immutable/i);
   });
 
