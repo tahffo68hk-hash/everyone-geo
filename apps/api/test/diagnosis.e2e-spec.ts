@@ -30,6 +30,8 @@ interface RunSpec {
   projectId: string; taskId: string; bRunId: string; engineId: string; provider: string;
   runStatus?: "SUCCEEDED" | "FAILED";
   sanity?: boolean;
+  queryType?: string;
+  contamination?: { status: string; matchedAlias: string | null };
   analyses?: AnalysisSpec[];
 }
 
@@ -57,6 +59,7 @@ describe("Diagnosis M7A e2e", () => {
       benchmarkRunId: spec.bRunId, benchmarkQueryId: randomUUID(), projectQueryId: query.id,
       queryText: query.text, category: ["tool-discovery", "comparison"][seq.n % 2],
       intent: `intent ${seq.n}`, locale: "zh-CN", sortOrder: seq.n, sanity: spec.sanity ?? false,
+      queryType: spec.queryType ?? null, contamination: spec.contamination ?? undefined,
     } });
     seq.n += 1;
     const evidence = await prisma.evidence.create({ data: {
@@ -350,6 +353,43 @@ describe("Diagnosis M7A e2e", () => {
     expect(visibility.queryCount).toBe(3);
     expect(sample.summary).toContain("仅包含 3 个已分析测试问题");
     expect(sample.queryCount).toBe(3);
+  });
+
+  it("含目标品牌的 CUSTOM 问题与报告一样不进入诊断分母", async () => {
+    const fixture = await mkBenchmark({
+      organizationId: ids.orgA, projectId: ids.projectA, engineId: ids.engMock,
+      provider: "mock", count: 6,
+    });
+    const discovery = (brandMentioned: boolean) => addRun({
+      projectId: ids.projectA, taskId: fixture.task.id, bRunId: fixture.bRun.id,
+      engineId: ids.engMock, provider: "mock", queryType: "DISCOVERY",
+      contamination: { status: "CLEAN", matchedAlias: null },
+      analyses: [{ version: M4, brandMentioned, recommended: brandMentioned, mentionPosition: brandMentioned ? 1 : null }],
+    });
+    for (let i = 0; i < 3; i++) await discovery(false);
+    await discovery(true);
+    for (let i = 0; i < 2; i++) {
+      await addRun({
+        projectId: ids.projectA, taskId: fixture.task.id, bRunId: fixture.bRun.id,
+        engineId: ids.engMock, provider: "mock", queryType: "CUSTOM",
+        contamination: { status: "TARGET_MENTIONED", matchedAlias: "Brand" },
+        analyses: [{ version: M4, brandMentioned: true, recommended: true, mentionPosition: 1 }],
+      });
+    }
+    const report = await makeReport(fixture.bRun.id, M4);
+    expect(report.status).toBe(201);
+    expect(report.body.metricsSnapshot.overall.visibilityRate).toBe(0.25);
+    expect(report.body.metricsSnapshot.excludedContaminatedCount).toBe(2);
+
+    const diagnosis = await makeDiagnosis(report.body.id);
+    expect(diagnosis.status).toBe(201);
+    const result = await owner.get(`/diagnoses/${diagnosis.body.id}/findings`).expect(200);
+    const visibility = result.body.findings.find((x: any) => x.findingType === "LOW_VISIBILITY");
+    const sample = result.body.findings.find((x: any) => x.findingType === "DATA_QUALITY_WARNING" && x.title === "样本量较小");
+    expect(visibility.summary).toContain("4 个已分析测试问题中，品牌仅在 1 个回答中被提及");
+    expect(visibility.queryCount).toBe(3);
+    expect(sample.summary).toContain("仅包含 4 个已分析测试问题");
+    expect(sample.queryCount).toBe(4);
   });
 
   it("m6b report（竞品集）：CRTA + COMPETITOR_DOMINANCE 触发", async () => {

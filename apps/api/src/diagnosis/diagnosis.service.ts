@@ -3,7 +3,7 @@ import {
 } from "@nestjs/common";
 import type { Prisma } from "@geo/database";
 import {
-  DIAGNOSIS_VERSION, runDiagnosis, supportedFindingTypes,
+  DIAGNOSIS_VERSION, isMetricEligible, runDiagnosis, supportedFindingTypes,
   type DiagnosisCandidate, type DiagnosisComparisonFacts, type DiagnosisInput,
   type DiagnosisQueryFact, type DiagnosisReportFacts,
 } from "@geo/core";
@@ -339,7 +339,12 @@ export class DiagnosisService {
         category: bench?.category ?? null,
         intent: bench?.intent ?? null,
         sortOrder: bench?.sortOrder ?? null,
-        sanity: bench?.sanity ?? false,
+        // The engine excludes `sanity` facts from every rule; this must match the report's metric scope.
+        sanity: !isMetricEligible({
+          queryType: bench?.queryType ?? null,
+          sanity: bench?.sanity ?? false,
+          contamination: (bench?.contamination ?? null) as { status?: string } | null,
+        }),
         status: runItem.status,
         analysisVersion: analysis?.analysisVersion ?? null,
         brandMentioned: analysis ? analysis.brandMentioned : null,
@@ -352,8 +357,8 @@ export class DiagnosisService {
       };
     });
 
-    // 诊断分母必须与报告自然发现指标保持一致：品牌指名校验 Query 仅用于
-    // 验证实体识别，不计入自然曝光率、样本量或覆盖率。
+    // 诊断分母必须与报告自然发现指标保持一致：品牌指名校验 Query 与含目标品牌的 CUSTOM Query
+    // 不计入自然曝光率、样本量或覆盖率。
     const naturalQueries = queries.filter(query => !query.sanity);
     const completedNaturalQueries = naturalQueries.filter(query =>
       query.status === "SUCCEEDED" || query.status === "FAILED");
