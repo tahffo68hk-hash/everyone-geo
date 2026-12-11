@@ -285,6 +285,28 @@ Also checked this pass, with nothing to fix:
   - With real providers disabled, the DeepSeek and Qwen providers throw instead of falling back to mock, so those runs end `FAILED` rather than producing synthetic evidence.
   - The AI gateway records the provider that actually answered.
 
+## Stored diagnoses, experiment tallies and the share page kept the old question scope (fixed)
+
+The previous fix changed how new diagnoses are computed. Three places still showed numbers from the wider scope.
+
+- **Stored diagnoses were reused.** `POST /reports/:id/diagnoses` is idempotent per report and version, so pressing "generate diagnosis" on a report with brand-naming CUSTOM questions returned the stored pre-fix row. The user kept seeing "6 个已分析测试问题中，品牌仅在 2 个回答中被提及" (brand mentioned in 2 of 6 analyzed questions) while the report said 1 of 4.
+  - New rows record `metadata.sampleScope = "METRIC_ELIGIBLE"`.
+  - A row without the marker is stale only if its report actually ran a non-sanity question that `isMetricEligible` excludes. Older rows for every other report had the same counts and are still reused.
+  - A stale row is not reused: the POST writes a new diagnosis, which sorts first.
+  - The list, get and findings endpoints return `staleSampleScope`. The diagnosis pages show a notice with a regenerate button, and the recommendation and opportunity lists mark items built from a stale diagnosis, because their counts are copied from its findings.
+- **Experiment evaluations counted excluded questions.** `ExperimentsService.runQueryFacts` passed every executed question to the evaluator. The outcome was unaffected, because it uses the report metrics, but the per-question tallies ("新增可见" gained visibility, "无变化" unchanged, and so on) and the stored question deltas included brand-check and brand-naming CUSTOM questions. In the experiments fixture, a brand-naming question made "gained visibility" 4 when the report scope has 3.
+  - Per-question facts now go through `isMetricEligible`, and new evaluations record `summarySnapshot.queryScope`.
+  - Evaluations are immutable by design (a new version coexists; v1 is not recomputed), so older evaluations are not rewritten. Instead they get `staleQueryScope: true` when they stored a delta for an excluded question, and the experiment page says the tallies use the old scope.
+  - Execution counts (planned queries, expected calls, succeeded runs) still include those questions, because they are executed.
+- **The public share page** labelled `completion.analyzedRuns` as "有效意图提问" (valid-intent questions) next to a score computed from the metric scope. That column counts every analyzed run. The page now uses the analyzed questions in `metricsSnapshot.byQuery` (`apps/web/src/lib/report-scope.ts`).
+
+Regression tests:
+- `diagnosis.e2e-spec.ts` simulates a pre-fix row (marker removed, old summary text), then checks that the POST regenerates it with the report's counts, that a second POST reuses the new row, that the old row is flagged, and that a marker-less row for an unaffected report is still reused.
+- `experiments.e2e-spec.ts` adds a brand-naming CUSTOM question to the shared fixture and checks the tallies, deltas and stale flag.
+- `apps/web/scripts/report-scope.test.mjs` covers the share-page count. The web package's own tests are not part of CI.
+
+Checked with nothing to fix: the overview cards read the report summary, and opportunities only use diagnosis evidence links. Content strategy, content execution and the AI context take an explicit diagnosis ID and never pick a "latest" one. There is no separate report export; the public report returns the frozen snapshot.
+
 ## Structured logs
 
 - Worker run lifecycle was already JSON (`taskId`, `runId`, `attempt`, `status`, `error`). Dead-letter events use the same shape.
