@@ -195,7 +195,26 @@ Tests (all local stubs):
 
 Not changed:
 - **Mock retest items** still write their rows as separate statements. Mock output is fixed text, so it has no unstorable input.
-- **Retests interrupted mid-request** (for example by a process restart) still stay `RUNNING`, because there is no lease for a synchronous retest yet.
+- **Retests interrupted mid-request** used to stay `RUNNING`; that is fixed in the next section.
+
+## A retest left RUNNING by a crashed request could never recover (fixed)
+
+A retest is processed synchronously inside the HTTP request, which can take minutes with a real provider. If that request died partway through (a process restart, a deploy, an OOM kill), the RetestRun stayed `RUNNING`. `process` returned early for any `RUNNING` run, as protection against concurrent calls, so the retest could never be completed or retried.
+
+Fix (`apps/api/src/retest-orchestration/`, migration `20261211200000_retest_run_lease`), matching the monitor-run lease:
+
+- **Lease columns.** `retest_runs.heartbeat_at` and `lease_token` hold the lease, and every timestamp comes from PostgreSQL (`timezone('UTC', now())`), never from an API process's clock.
+- **Taking the lease.** `process` takes it with a single conditional `UPDATE`. It succeeds only if the run is runnable (`PENDING`, `QUEUED`, `PARTIAL`, `FAILED`), or `RUNNING` with a lease older than `DEFAULT_REAL_PROVIDER_TIMEOUT_MS + 5 s` (or no lease at all, as for rows from before the migration). Two concurrent calls can't both win, and a run whose request is still alive isn't taken over.
+- **Renewal.** The lease is renewed before each item, and each item makes at most one bounded provider call.
+- **Fencing.** Every write (item start, Run/Evidence/Analysis, failed item, final status) runs in a transaction that first renews the lease using this request's token. If another request took over in the meantime, the write is rolled back and the stale request stops without writing anything.
+
+Tests: four new cases in `apps/api/test/retest-real-provider.e2e-spec.ts` (stubbed DeepSeek transport, `globalThis.fetch` blocked). Before the fix, the three behavior tests failed; the lease-fresh case is a control and passes either way.
+- **Takeover after expiry.** A `RUNNING` retest with an expired lease is taken over: 1 provider call, `COMPLETED`, 1 evidence row. Before the fix, `process` returned `RUNNING` and made no call.
+- **Fresh lease (control).** A `RUNNING` retest with a fresh lease is left alone: 0 provider calls.
+- **Concurrent calls.** Two concurrent `process` calls on an expired run produce 1 provider call and 1 evidence row; the second call sees `RUNNING`.
+- **Stale holder.** A request stalls past its lease and another request takes over and completes. When the stalled request wakes up, its write is rejected, so there is still exactly 1 evidence row, owned by the takeover.
+
+A stale request that outlives its lease can still have made its own provider call; only one result is ever stored. This is the same at-least-once trade-off as the monitor-run lease.
 
 ## Structured logs
 
