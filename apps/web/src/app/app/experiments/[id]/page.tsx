@@ -49,6 +49,7 @@ type Evaluation = {
   } | null;
   metricSource: string; generatedAt: string;
   metricDeltaCount?: number | null; queryDeltaCount?: number | null;
+  staleQueryScope?: boolean;
 };
 type MetricDelta = { id: string; metricName: string; beforeValue: number | null; afterValue: number | null; deltaValue: number | null; deltaUnit: string; direction: string | null; meaningful: string; primarySignal: boolean };
 type QueryDelta = {
@@ -476,6 +477,9 @@ export default function ExperimentDetailPage() {
                       <span>无变化 <b>{shownEval.summary.queryCounts.unchanged}</b></span>
                       <span>不可评估 <b className="text-red-600">{shownEval.summary.queryCounts.notEvaluable}</b></span>
                     </div>
+                  )}
+                  {shownEval.staleQueryScope && (
+                    <p className="mt-2 text-xs text-amber-800">该评估按旧口径生成：逐问题计数包含了报告指标排除的品牌校验或含目标品牌的自定义问题；指标变化与结论不受影响。</p>
                   )}
                   {(shownEval.warnings?.length ?? 0) > 0 && (
                     <div className="mt-3 rounded-lg bg-amber-50 p-3">

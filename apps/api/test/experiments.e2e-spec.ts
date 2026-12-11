@@ -39,6 +39,11 @@ describe("Experiments M7D e2e", () => {
     { text: "创新创业比赛可以用什么 AI 工具？", category: "competition", intent: "工具发现" },
     { text: "商业计划书 AI 工具推荐", category: "workflow", intent: "场景推荐" },
     { text: "写商业计划书的 AI 有哪些", category: "tool-discovery", intent: "工具发现" },
+    // Executed like any other question but outside the report's metric scope.
+    {
+      text: "ProjectMentor 和其他商业计划书工具比怎么样", category: "custom", intent: "品牌对比",
+      queryType: "CUSTOM", contamination: { status: "TARGET_MENTIONED", matchedAlias: "ProjectMentor" },
+    },
   ];
 
   const mkEngine = async (key: string, scenario: string) =>
@@ -139,7 +144,11 @@ describe("Experiments M7D e2e", () => {
     const querySet = await prisma.querySet.create({ data: { projectId: project.id, name: `Benchmark Auto: Exp Suite ${suffix} v1` } });
     for (const [i, q] of queries.entries()) {
       const query = await prisma.query.create({ data: { projectId: project.id, querySetId: querySet.id, text: q.text, type: "CUSTOM", source: "IMPORTED", status: "PAUSED", language: "zh-CN" } });
-      await prisma.benchmarkQuery.create({ data: { suiteId: suite.id, projectQueryId: query.id, queryText: q.text, category: q.category, intent: q.intent, locale: "zh-CN", sortOrder: i, enabled: true, sanity: false } });
+      await prisma.benchmarkQuery.create({ data: {
+        suiteId: suite.id, projectQueryId: query.id, queryText: q.text, category: q.category, intent: q.intent,
+        locale: "zh-CN", sortOrder: i, enabled: true, sanity: false,
+        ...("queryType" in q ? { queryType: q.queryType, contamination: q.contamination } : {}),
+      } });
     }
 
     // Before run（正式 API 编排）+ 完成
@@ -220,7 +229,7 @@ describe("Experiments M7D e2e", () => {
     expect(exp.metricSource).toBe("demo");
     expect(exp.provider).toBe("mock");
     expect(exp.querySetFingerprint).toBeTruthy();
-    expect(exp.plannedQueryCount).toBe(3);
+    expect(exp.plannedQueryCount).toBe(4);
     expect(exp.hypothesis).toContain("可能");
     expect(exp.hypothesis).not.toContain("一定提升");
   });
@@ -277,8 +286,8 @@ describe("Experiments M7D e2e", () => {
 
   it("retest-plan 只读预览：queryCount/provider/expected calls", async () => {
     const plan = await owner.post(`/experiments/${ids.exp}/retest-plan`).expect(201);
-    expect(plan.body.queryCount).toBe(3);
-    expect(plan.body.expectedCallCount).toBe(3);
+    expect(plan.body.queryCount).toBe(4);
+    expect(plan.body.expectedCallCount).toBe(4);
     expect(plan.body.provider).toBe("mock");
     expect(plan.body.metricSource).toBe("demo");
     expect(plan.body.querySetFingerprint).toBe(plan.body.querySetFingerprint);
@@ -293,7 +302,7 @@ describe("Experiments M7D e2e", () => {
     expect(retest.status).toBe("RUNNING");
     expect(retest.runType).toBe("DEMO");
     expect(retest.provider).toBe("mock");
-    expect(retest.expectedCallCount).toBe(3);
+    expect(retest.expectedCallCount).toBe(4);
     expect(retest.querySetFingerprint).toBeTruthy();
     const exp = await owner.get(`/experiments/${ids.exp}`).expect(200);
     expect(exp.body.status).toBe("RETEST_RUNNING");
@@ -313,7 +322,7 @@ describe("Experiments M7D e2e", () => {
     await finishBenchmarkRun(ids.runAfter, true);
     const detail = await owner.get(`/experiment-retests/${ids.retest1}`).expect(200);
     expect(detail.body.live.terminal).toBe(true);
-    expect(detail.body.live.succeededRuns).toBe(3);
+    expect(detail.body.live.succeededRuns).toBe(4);
   });
 
   it("evaluate：自动生成 After Report + Evaluation（CONTROLLED / IMPROVED_SIGNALS / pp 语义）", async () => {
@@ -326,7 +335,10 @@ describe("Experiments M7D e2e", () => {
     expect(ev.outcome).toBe("IMPROVED_SIGNALS");
     expect(ev.verdict).toBe("CONTROLLED_COMPARABLE");
     expect(ev.metricSource).toBe("demo");
+    // The brand-naming CUSTOM question also flips to mentioned, but the report excludes it from its metric scope.
     expect(ev.summary.queryCounts.gainedVisibility).toBe(3);
+    expect(ev.summary.queryCounts.evaluated).toBe(3);
+    expect(ev.staleQueryScope).toBe(false);
     const exp = await owner.get(`/experiments/${ids.exp}`).expect(200);
     expect(exp.body.status).toBe("EVALUATED");
     expect(exp.body.completedAt).toBeTruthy();
@@ -358,6 +370,7 @@ describe("Experiments M7D e2e", () => {
     const res = await owner.get(`/experiment-evaluations/${ids.eval}/query-deltas`).expect(200);
     const qs = res.body.queryDeltas;
     expect(qs.length).toBe(3);
+    expect(qs.map((q: any) => q.queryTextSnapshot)).not.toContain(queries[3].text);
     for (const q of qs) {
       expect(q.transitionType).toBe("GAINED_VISIBILITY");
       expect(q.beforeEvidenceId).toBeTruthy();
@@ -392,6 +405,29 @@ describe("Experiments M7D e2e", () => {
     const one = await owner.get(`/experiment-evaluations/${ids.eval}`).expect(200);
     expect(one.body.metricDeltaCount).toBeGreaterThan(0);
     expect(one.body.queryDeltaCount).toBe(3);
+    expect(one.body.staleQueryScope).toBe(false);
+  });
+
+  it("修复前生成的评估（含品牌问题的逐问题计数）被标记为旧口径，且不重算", async () => {
+    const row = await prisma.experimentEvaluation.findUniqueOrThrow({ where: { id: ids.eval } });
+    const { queryScope: _drop, ...oldSummary } = row.summarySnapshot as Record<string, unknown>;
+    await prisma.experimentEvaluation.update({ where: { id: ids.eval }, data: { summarySnapshot: oldSummary as never } });
+    const sample = await prisma.experimentQueryDelta.findFirstOrThrow({ where: { evaluationId: ids.eval } });
+    const { id: _id, createdAt: _c, ...copy } = sample;
+    await prisma.experimentQueryDelta.create({ data: { ...copy, sortOrder: 3, queryTextSnapshot: queries[3].text } });
+
+    const one = await owner.get(`/experiment-evaluations/${ids.eval}`).expect(200);
+    expect(one.body.staleQueryScope).toBe(true);
+    const list = await owner.get(`/experiments/${ids.exp}/evaluations`).expect(200);
+    expect(list.body.evaluations.map((e: any) => [e.id, e.staleQueryScope])).toEqual([[ids.eval, true]]);
+    const again = await owner.post(`/experiment-retests/${ids.retest1}/evaluate`).expect(201);
+    expect(again.body.id).toBe(ids.eval);
+    expect(again.body.staleQueryScope).toBe(true);
+
+    // Without a delta for an excluded question, a marker-less evaluation was not affected.
+    await prisma.experimentQueryDelta.deleteMany({ where: { evaluationId: ids.eval, sortOrder: 3 } });
+    const clean = await owner.get(`/experiment-evaluations/${ids.eval}`).expect(200);
+    expect(clean.body.staleQueryScope).toBe(false);
   });
 
   it("tenant isolation：outsider 404；unauthorized 401", async () => {
