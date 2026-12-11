@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -11,7 +12,15 @@ import { resolvePublicationAnchor } from "../common/published-asset-time";
 import { CreateRetestRunDto, RetestQuerySnapshotItem } from "./dto/retest-orchestration.dto";
 import { RetrievalMode, SourceType, Prisma } from "@geo/database";
 import { analyzeResponse, ANALYSIS_VERSION, type Entity } from "@geo/core";
-import { enginePresentation } from "@geo/llm";
+import {
+  DEFAULT_REAL_PROVIDER_TIMEOUT_MS,
+  LLMProviderError,
+  LLMProviderRegistry,
+  enginePresentation,
+  readRealProviderEnv,
+  type ProviderResponse,
+} from "@geo/llm";
+import { RETEST_PROVIDER_REGISTRY } from "./retest-provider-registry";
 
 @Injectable()
 export class RetestOrchestrationService {
@@ -20,6 +29,7 @@ export class RetestOrchestrationService {
   constructor(
     private readonly db: PrismaService,
     private readonly tenant: TenantService,
+    @Inject(RETEST_PROVIDER_REGISTRY) private readonly providers: LLMProviderRegistry,
   ) {}
 
   /**
@@ -283,16 +293,31 @@ export class RetestOrchestrationService {
       throw new BadRequestException("普通模型 API (api_plain) 文本输出不能冒充真实网页浏览器或消费者搜索端来源 (F1-010)");
     }
 
+    // A real retest stores whatever the provider returns, so the run must be configured as something the
+    // provider can actually produce, and stay within the same per-task cost cap as monitor tasks.
+    const realProvider = provider === "mock" ? null : this.providers.resolve(provider);
+    if (provider !== "mock") {
+      if (!realProvider) {
+        throw new BadRequestException(`Provider ${provider} 没有可执行的重测通道`);
+      }
+      if (dto.retrievalMode && dto.retrievalMode !== realProvider.retrievalMode) {
+        throw new BadRequestException(`${provider} 只能产生 ${realProvider.retrievalMode} 检索模式的证据`);
+      }
+      if (dto.sourceType && dto.sourceType !== realProvider.sourceType) {
+        throw new BadRequestException(`${provider} 只能产生 ${realProvider.sourceType} 来源类型的证据`);
+      }
+      const cap = readRealProviderEnv(process.env).realProviderMaxRunsPerTask;
+      if (queries.length > cap) {
+        throw new BadRequestException(
+          `真实 Provider 单任务运行数上限为 ${cap} 次，本次重测将产生 ${queries.length} 次真实调用。请减少查询后重试。`,
+        );
+      }
+    }
+
     const engineKey = dto.engineKey || (provider === "mock" ? "mock-default" : provider);
     const engineName = provider === "mock" ? "Mock Engine" : `${provider} Engine`;
-    const retrievalMode = dto.retrievalMode || RetrievalMode.api_plain;
-    const sourceType = dto.sourceType || (provider === "mock" ? SourceType.mock : SourceType.official_api);
-    // Mock identity must match what MockProvider writes for monitor runs, or a mock retest can never
-    // EXACT_MATCH a mock baseline. responseModel stays null for real providers until a response exists.
-    const mockModel = enginePresentation("mock", {}).model as string;
-    const requestedModel = dto.requestedModel || (provider === "mock" ? mockModel : "deepseek-chat");
-    const responseModel = provider === "mock" ? mockModel : null;
-    const model = responseModel ?? requestedModel;
+    const retrievalMode = (realProvider?.retrievalMode as RetrievalMode | undefined) ?? dto.retrievalMode ?? RetrievalMode.api_plain;
+    const sourceType = (realProvider?.sourceType as SourceType | undefined) ?? dto.sourceType ?? SourceType.mock;
 
     // 确保 Engine 存在
     const engine = await this.db.client.engine.upsert({
@@ -306,6 +331,12 @@ export class RetestOrchestrationService {
         enabled: true,
       },
     });
+
+    // Same model resolution as the worker (enginePresentation). Mock identity must match MockProvider so a
+    // mock retest can EXACT_MATCH a mock baseline; real responseModel is only known once a response exists.
+    const requestedModel = dto.requestedModel || (enginePresentation(provider, engine.config).model as string);
+    const responseModel = provider === "mock" ? (enginePresentation("mock", {}).model as string) : null;
+    const model = responseModel ?? requestedModel;
 
     // 冻结 Query 语义快照
     const querySnapshot: RetestQuerySnapshotItem[] = queries.map((q) => {
@@ -542,6 +573,9 @@ export class RetestOrchestrationService {
 
     // 冻结目标实体快照
     const entities = await this.snapshotEntities(retestRun.projectId);
+    const engine = retestRun.provider !== "mock" && retestRun.engineId
+      ? await this.db.client.engine.findUnique({ where: { id: retestRun.engineId } })
+      : null;
 
     // 仅逐项执行未成功的 RetestItem；已成功的项严格保留原有 evidenceId 和 runId，绝不覆写
     for (const item of pendingItems) {
@@ -580,7 +614,12 @@ export class RetestOrchestrationService {
         continue;
       }
 
-      // 成功执行分支
+      if (retestRun.provider !== "mock") {
+        await this.executeRealItem(retestRun, engine?.config ?? {}, item, monitorTask.id, entities, itemStart);
+        continue;
+      }
+
+      // Mock 执行分支：确定性合成响应，始终标注 MOCK_SYNTHETIC
       const run = await this.db.client.run.create({
         data: {
           monitorTaskId: monitorTask.id,
@@ -621,7 +660,7 @@ export class RetestOrchestrationService {
                   {
                     url: retestRun.publishedAsset.canonicalUrl,
                     title: retestRun.publishedAsset.title,
-                    isSynthetic: retestRun.provider === "mock",
+                    isSynthetic: true,
                   },
                 ]
               : [],
@@ -630,7 +669,7 @@ export class RetestOrchestrationService {
             retestItemId: item.id,
             verifiedSource: retestRun.sourceType,
             retrievalProvenance: retestRun.retrievalMode,
-            provenance: retestRun.provider === "mock" ? "MOCK_SYNTHETIC" : "AUTHENTIC_RECORD",
+            provenance: "MOCK_SYNTHETIC",
           },
           entitySnapshot: entities as unknown as Prisma.InputJsonValue,
           createdAt:
@@ -708,6 +747,135 @@ export class RetestOrchestrationService {
         failedRuns: failedItems,
         completedAt: new Date(),
       },
+    });
+  }
+
+  /**
+   * Real-provider item: store exactly what the provider returned through the same registry path the worker
+   * uses. A provider failure is a failed item with no Evidence; nothing synthetic is ever written here.
+   */
+  private async executeRealItem(
+    retestRun: {
+      id: string;
+      provider: string;
+      engineId: string | null;
+      engineKey: string;
+      engineName: string | null;
+      requestedModel: string | null;
+      publishedAssetId: string;
+    },
+    engineConfig: unknown,
+    item: { id: string; queryId: string; queryText: string; attemptCount: number },
+    monitorTaskId: string,
+    entities: Entity[],
+    startedAt: Date,
+  ) {
+    const provider = this.providers.resolve(retestRun.provider);
+    let response: ProviderResponse | null = null;
+    let errorCode = "UNSUPPORTED_PROVIDER";
+    if (provider) {
+      try {
+        response = await provider.execute({
+          queryText: item.queryText,
+          engineKey: retestRun.engineKey,
+          engineName: retestRun.engineName ?? retestRun.engineKey,
+          engineConfig,
+          requestedModel: retestRun.requestedModel ?? undefined,
+          attempt: item.attemptCount + 1,
+          timeoutMs: DEFAULT_REAL_PROVIDER_TIMEOUT_MS,
+          entities: entities as never,
+        });
+      } catch (error) {
+        errorCode = error instanceof LLMProviderError ? `PROVIDER_${error.kind.toUpperCase()}` : "PROVIDER_ERROR";
+      }
+    }
+
+    if (!response) {
+      const errorMessage = "真实 Provider 调用失败，未写入任何证据";
+      const run = await this.db.client.run.create({
+        data: {
+          monitorTaskId,
+          queryId: item.queryId,
+          engineId: retestRun.engineId!,
+          status: "FAILED",
+          attempt: 1,
+          errorCode,
+          errorMessage,
+          startedAt,
+          completedAt: new Date(),
+        },
+      });
+      await this.db.client.retestItem.update({
+        where: { id: item.id },
+        data: { runId: run.id, status: "FAILED", errorCode, errorMessage, completedAt: new Date() },
+      });
+      return;
+    }
+
+    const run = await this.db.client.run.create({
+      data: {
+        monitorTaskId,
+        queryId: item.queryId,
+        engineId: retestRun.engineId!,
+        status: "SUCCEEDED",
+        attempt: 1,
+        startedAt,
+        completedAt: new Date(),
+      },
+    });
+    const structuredCitations = response.structuredCitations ?? [];
+    const metadata: Record<string, unknown> = {
+      durationMs: response.durationMs,
+      structuredCitations,
+      publishedAssetId: retestRun.publishedAssetId,
+      retestRunId: retestRun.id,
+      retestItemId: item.id,
+      verifiedSource: response.sourceType,
+      retrievalProvenance: response.retrievalMode,
+      provenance: "AUTHENTIC_RECORD",
+    };
+    if (response.usage) metadata.usage = response.usage;
+    if (response.requestId) metadata.requestId = response.requestId;
+    if (response.finishReason) metadata.finishReason = response.finishReason;
+    if (response.rawProviderPayload !== undefined) metadata.rawProviderPayload = response.rawProviderPayload;
+
+    const evidence = await this.db.client.evidence.create({
+      data: {
+        runId: run.id,
+        queryText: item.queryText,
+        rawPrompt: response.rawPrompt,
+        rawResponse: response.content,
+        provider: response.provider,
+        engineKey: retestRun.engineKey,
+        engineName: retestRun.engineName ?? retestRun.engineKey,
+        requestedModel: response.requestedModel,
+        responseModel: response.responseModel,
+        model: response.model,
+        modelVersion: response.modelVersion,
+        retrievalMode: response.retrievalMode,
+        sourceType: response.sourceType,
+        metadata: JSON.parse(JSON.stringify(metadata)) as Prisma.InputJsonValue,
+        entitySnapshot: entities as unknown as Prisma.InputJsonValue,
+      },
+    });
+
+    const analysisResult = analyzeResponse({ rawResponse: response.content, entities, structuredCitations });
+    await this.db.client.analysis.create({
+      data: {
+        evidenceId: evidence.id,
+        analysisVersion: ANALYSIS_VERSION,
+        brandMentioned: analysisResult.brandMentioned,
+        mentionPosition: analysisResult.mentionPosition,
+        recommended: analysisResult.recommended,
+        sentiment: analysisResult.sentiment,
+        mentions: { create: analysisResult.mentions },
+        citations: { create: analysisResult.citations },
+      },
+    });
+
+    await this.db.client.retestItem.update({
+      where: { id: item.id },
+      data: { runId: run.id, evidenceId: evidence.id, status: "SUCCEEDED", completedAt: new Date() },
     });
   }
 
