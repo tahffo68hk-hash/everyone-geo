@@ -181,7 +181,8 @@ export class BrandAgent {
    */
   private async semanticPick(question: string, pool: ScoredSentence[]): Promise<ScoredSentence | null> {
     if (!pool.length) return null;
-    const [queryVector, ...vectors] = await this.index.embedTexts([question, ...pool.map(row => row.sentence)]);
+    const queryVector = await this.index.embedQuery(question);
+    const vectors = await this.index.embedSentences(pool.map(row => row.sentence));
     let top = 0;
     let topScore = -Infinity;
     vectors.forEach((vector, index) => {

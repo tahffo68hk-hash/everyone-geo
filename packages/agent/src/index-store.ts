@@ -76,9 +76,19 @@ export class KnowledgeIndex {
     return { backend: this.embedder.backend, model: this.embedder.model, dims: this.embedder.dims };
   }
 
-  /** Embeds arbitrary text with the index's own backend, so reader scores share the retrieval space. */
-  async embedTexts(texts: string[]): Promise<Float64Array[]> {
-    return this.embedder.embedMany(texts);
+  private readonly sentenceCache = new Map<string, Float64Array>();
+
+  /** Embeds a question with the index's own backend, so reader scores share the retrieval space. */
+  async embedQuery(text: string): Promise<Float64Array> {
+    return this.embedder.embed(text);
+  }
+
+  /** Corpus sentences are a fixed set, so their vectors are cached. Do not pass user text here. */
+  async embedSentences(texts: string[]): Promise<Float64Array[]> {
+    const missing = [...new Set(texts.filter(text => !this.sentenceCache.has(text)))];
+    const vectors = await this.embedder.embedMany(missing);
+    missing.forEach((text, index) => this.sentenceCache.set(text, vectors[index]));
+    return texts.map(text => this.sentenceCache.get(text)!);
   }
 
   getById(id: string): CorpusDoc | undefined {
