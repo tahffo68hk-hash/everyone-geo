@@ -137,13 +137,41 @@ Fix (`packages/queue/src/state.ts`, `apps/worker/src/processor.ts`):
 
 Cost of the fix:
 - **Slower crash recovery.** After a crash, a run is retried once its lease ends, about 65 s with the defaults, instead of on the first redelivery.
-- **Clock skew.** The lease is compared against `startedAt` from the claiming worker's clock, so the lease is only as accurate as the clock agreement between workers.
-- **Lost Redis job.** If Redis loses the job and `reconcileRuns` requeues the run, that path does not consult the lease.
+
+The clock-skew and lost-job gaps that this left open are fixed in the next section.
 
 Tests: `apps/worker/test/redelivery.integration.test.ts`, which uses a gated stub provider, the real `geo_test` Postgres, and no network.
 - **Redelivery mid-flight.** A redelivery during an in-flight attempt is deferred; the provider is called once across three deliveries and there's one evidence row. Before the fix this failed: the provider was called a second time.
 - **Takeover after the lease (control).** After the lease, a redelivery takes over with a new token and the stale attempt is fenced out. This passes both before and after the fix.
 - **CI.** CI now runs the whole worker integration suite (34 tests, local HTTP stubs only), which it didn't run before.
+
+## Reconciliation reset a leased run, and worker clocks set the lease (fixed)
+
+Two gaps remained after the lease above.
+
+**Reconciliation ignored the lease.**
+- `reconcileRuns` resets a RUNNING run to QUEUED, clearing its token, when the run's job is missing, `completed`, or `failed`.
+- That also happens while the first worker is alive: Redis can lose the job, or BullMQ can mark it `failed` after it stalls more than `maxStalledCount: 1` times.
+- Once reset, the run is a plain QUEUED run. The next dispatch claims it without a lease check and calls the provider again, and the first worker's answer is fenced out.
+
+**The lease used worker clocks.**
+- `startedAt` came from the claiming worker's clock, and the lease check used the redelivering worker's clock.
+- A worker whose clock ran more than the 5 s margin ahead treated a live attempt as expired and called the provider again.
+
+Fix (`packages/queue/src/state.ts`, `packages/queue/src/index.ts`, `apps/worker/src/runtime.ts`):
+- **Database clock.** `claimRun` stamps `startedAt` from PostgreSQL `now()` and checks the lease against `now()`, inside the task-locked transaction. Only one clock is involved.
+- **Reconciliation respects the lease.** `reconcileRuns` and `recoverRun` take the same `leaseMs`; the worker passes `runLeaseMs(...)` from its own timeouts.
+  - A RUNNING run inside its lease is skipped. Its BullMQ job isn't removed, and `recoverRun` re-checks the lease under the lock.
+  - Once the lease ends, recovery is unchanged.
+
+Tests (same file, now 5 tests):
+- **Reconciliation inside the lease.** With the first attempt in flight and no Redis job, the run stays RUNNING with its original token. A later delivery is deferred, the provider is called once, and there's one evidence row. Before the fix this failed: the run was reset to QUEUED.
+- **Clock skew.** A redelivering worker whose `Date.now()` is 10 minutes ahead still defers. Before the fix this failed: it called the provider a second time.
+- **Expired lease (control).** Reconciliation still recovers a RUNNING run whose lease has expired (`WORKER_INTERRUPTED`). This passes before and after.
+
+Test isolation:
+- **Serial worker tests.** `reconcileRuns` scans every non-terminal run in `geo_test`, so worker test files now run serially (`--test-concurrency=1`). Run in parallel, `worker.integration`'s lease-less reconcile test reset another file's in-flight run.
+- **PARTIAL test flake.** `worker.integration`'s PARTIAL test assumed `task.runs` came back in creation order. That order isn't guaranteed, so the test sometimes failed; it now picks runs by engine.
 
 ## Structured logs
 
