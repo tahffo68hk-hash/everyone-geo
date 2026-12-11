@@ -1,7 +1,7 @@
 import { Queue } from 'bullmq';
 import { z } from 'zod';
 import type { PrismaClient } from '@geo/database';
-import { markRunQueued, recoverRun } from './state';
+import { leaseActive, markRunQueued, recoverRun } from './state';
 import { queueOptions } from './config';
 
 export * from './state';
@@ -61,10 +61,10 @@ export async function dispatchPendingRuns(db: PrismaClient, queue: RunQueue, lim
 }
 
 /** Repair a lost Redis job or a terminal job whose worker could not persist its result. */
-export async function reconcileRuns(db: PrismaClient, queue: RunQueue, limit = 100): Promise<number> {
+export async function reconcileRuns(db: PrismaClient, queue: RunQueue, limit = 100, options: { leaseMs?: number } = {}): Promise<number> {
   const rows = await db.run.findMany({
     where: { status: { in: ['RUNNING', 'QUEUED', 'PENDING'] } },
-    select: { id: true, monitorTaskId: true, status: true, executionToken: true },
+    select: { id: true, monitorTaskId: true, status: true, executionToken: true, startedAt: true },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: Math.max(1, Math.min(500, Math.floor(limit))),
   });
   let recovered = 0;
@@ -72,11 +72,13 @@ export async function reconcileRuns(db: PrismaClient, queue: RunQueue, limit = 1
     const job = await queue.getJob(jobIdForRun(row.id));
     const state = job ? await job.getState() : 'unknown';
     if (state !== 'failed' && state !== 'completed' && state !== 'unknown') continue;
+    // Keep the job (and the run) while a live attempt may still hold the lease; recoverRun re-checks it.
+    if (options.leaseMs && await leaseActive(db, row, options.leaseMs)) continue;
     if (job && (state === 'failed' || state === 'completed')) {
       // If another process activated it meanwhile, remove fails and leaves DB untouched.
       try { await job.remove(); } catch { continue; }
     }
-    if (await recoverRun(db, row, MAX_RUN_ATTEMPTS)) recovered++;
+    if (await recoverRun(db, row, MAX_RUN_ATTEMPTS, options)) recovered++;
   }
   return recovered;
 }

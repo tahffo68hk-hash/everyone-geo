@@ -36,6 +36,11 @@ const messages: Record<string, string> = {
 
 const RUN_LEASE_MARGIN_MS = 5000;
 
+/** Longest an attempt can legitimately hold a run: the bounded provider call plus persistence. */
+export function runLeaseMs(timeoutMs: number, realTimeoutMs: number): number {
+  return Math.max(timeoutMs, realTimeoutMs) + RUN_LEASE_MARGIN_MS;
+}
+
 export class ExecutionError extends Error {
   constructor(public readonly code: keyof typeof messages) { super(messages[code] ?? messages.WORKER_ERROR); }
 }
@@ -123,8 +128,7 @@ export function createRunProcessor(db: PrismaClient, options: {
   const realTimeoutMs = options.realTimeoutMs ?? DEFAULT_REAL_PROVIDER_TIMEOUT_MS;
   const logger = options.logger ?? jsonLogger;
   const registry = options.registry ?? createProviderRegistry();
-  // Longest an attempt can legitimately hold a run: the bounded provider call plus persistence.
-  const leaseMs = Math.max(timeoutMs, realTimeoutMs) + RUN_LEASE_MARGIN_MS;
+  const leaseMs = runLeaseMs(timeoutMs, realTimeoutMs);
   return async (job: Job<RunJob>, token?: string): Promise<RunResult | undefined> => {
     const payload = runJobSchema.safeParse(job.data);
     if (!payload.success) throw new UnrecoverableError('INVALID_JOB_PAYLOAD');

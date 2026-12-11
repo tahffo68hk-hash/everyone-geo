@@ -5,7 +5,7 @@ import {
   createPublicationQueue, PUBLICATION_QUEUE, createDeadLetterQueue, attachDeadLetterHandler,
   type RunJob, type RunResult, type PublicationJob,
 } from '@geo/queue';
-import { boundedInteger, createRunProcessor, jsonLogger } from './processor';
+import { boundedInteger, createRunProcessor, jsonLogger, runLeaseMs } from './processor';
 import { createPublicationProcessor } from './publication-processor';
 import { recoverAnalyses } from './evidence';
 
@@ -44,7 +44,7 @@ export async function startWorker() {
   const poll = () => {
     maintenance = (async () => {
       try {
-        await reconcileRuns(prisma, queue);
+        await reconcileRuns(prisma, queue, 100, { leaseMs: runLeaseMs(timeoutMs, realTimeoutMs) });
         if (!stopping) await dispatchPendingRuns(prisma, queue);
         if (!stopping) await recoverAnalyses(prisma);
       } catch { jsonLogger({ component: 'worker', status: 'ERROR', error: 'DISPATCH_UNAVAILABLE' }); }
