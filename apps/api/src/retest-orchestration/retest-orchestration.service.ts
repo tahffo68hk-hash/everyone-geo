@@ -11,6 +11,7 @@ import { resolvePublicationAnchor } from "../common/published-asset-time";
 import { CreateRetestRunDto, RetestQuerySnapshotItem } from "./dto/retest-orchestration.dto";
 import { RetrievalMode, SourceType, Prisma } from "@geo/database";
 import { analyzeResponse, ANALYSIS_VERSION, type Entity } from "@geo/core";
+import { enginePresentation } from "@geo/llm";
 
 @Injectable()
 export class RetestOrchestrationService {
@@ -286,8 +287,12 @@ export class RetestOrchestrationService {
     const engineName = provider === "mock" ? "Mock Engine" : `${provider} Engine`;
     const retrievalMode = dto.retrievalMode || RetrievalMode.api_plain;
     const sourceType = dto.sourceType || (provider === "mock" ? SourceType.mock : SourceType.official_api);
-    const requestedModel = dto.requestedModel || (provider === "mock" ? "mock-model" : "deepseek-chat");
-    const model = requestedModel;
+    // Mock identity must match what MockProvider writes for monitor runs, or a mock retest can never
+    // EXACT_MATCH a mock baseline. responseModel stays null for real providers until a response exists.
+    const mockModel = enginePresentation("mock", {}).model as string;
+    const requestedModel = dto.requestedModel || (provider === "mock" ? mockModel : "deepseek-chat");
+    const responseModel = provider === "mock" ? mockModel : null;
+    const model = responseModel ?? requestedModel;
 
     // 确保 Engine 存在
     const engine = await this.db.client.engine.upsert({
@@ -386,6 +391,7 @@ export class RetestOrchestrationService {
           engineKey,
           engineName,
           requestedModel,
+          responseModel,
           model,
           retrievalMode,
           sourceType,

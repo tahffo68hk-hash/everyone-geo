@@ -525,7 +525,7 @@ describe("多平台内容分发中心 (Distribution Center) e2e", () => {
           provider: "mock",
           engineKey: engine.key,
           engineName: engine.name,
-          model: "mock-model",
+          model: "geolens-mock",
           retrievalMode: "api_plain",
           sourceType: "mock",
           metadata: {},
