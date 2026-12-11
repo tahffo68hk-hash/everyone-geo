@@ -791,38 +791,10 @@ export class RetestOrchestrationService {
     }
 
     if (!response) {
-      const errorMessage = "真实 Provider 调用失败，未写入任何证据";
-      const run = await this.db.client.run.create({
-        data: {
-          monitorTaskId,
-          queryId: item.queryId,
-          engineId: retestRun.engineId!,
-          status: "FAILED",
-          attempt: 1,
-          errorCode,
-          errorMessage,
-          startedAt,
-          completedAt: new Date(),
-        },
-      });
-      await this.db.client.retestItem.update({
-        where: { id: item.id },
-        data: { runId: run.id, status: "FAILED", errorCode, errorMessage, completedAt: new Date() },
-      });
+      await this.failRealItem(retestRun, item, monitorTaskId, startedAt, errorCode, "真实 Provider 调用失败，未写入任何证据");
       return;
     }
 
-    const run = await this.db.client.run.create({
-      data: {
-        monitorTaskId,
-        queryId: item.queryId,
-        engineId: retestRun.engineId!,
-        status: "SUCCEEDED",
-        attempt: 1,
-        startedAt,
-        completedAt: new Date(),
-      },
-    });
     const structuredCitations = response.structuredCitations ?? [];
     const metadata: Record<string, unknown> = {
       durationMs: response.durationMs,
@@ -838,44 +810,91 @@ export class RetestOrchestrationService {
     if (response.requestId) metadata.requestId = response.requestId;
     if (response.finishReason) metadata.finishReason = response.finishReason;
     if (response.rawProviderPayload !== undefined) metadata.rawProviderPayload = response.rawProviderPayload;
+    const answer = response;
 
-    const evidence = await this.db.client.evidence.create({
+    // Run, Evidence, Analysis and the item link are written together: a failed write must not leave a
+    // SUCCEEDED run without evidence, or an item stuck RUNNING that blocks the whole retest.
+    try {
+      await this.db.client.$transaction(async (tx) => {
+        const run = await tx.run.create({
+          data: {
+            monitorTaskId,
+            queryId: item.queryId,
+            engineId: retestRun.engineId!,
+            status: "SUCCEEDED",
+            attempt: 1,
+            startedAt,
+            completedAt: new Date(),
+          },
+        });
+        const evidence = await tx.evidence.create({
+          data: {
+            runId: run.id,
+            queryText: item.queryText,
+            rawPrompt: answer.rawPrompt,
+            rawResponse: answer.content,
+            provider: answer.provider,
+            engineKey: retestRun.engineKey,
+            engineName: retestRun.engineName ?? retestRun.engineKey,
+            requestedModel: answer.requestedModel,
+            responseModel: answer.responseModel,
+            model: answer.model,
+            modelVersion: answer.modelVersion,
+            retrievalMode: answer.retrievalMode,
+            sourceType: answer.sourceType,
+            metadata: JSON.parse(JSON.stringify(metadata)) as Prisma.InputJsonValue,
+            entitySnapshot: entities as unknown as Prisma.InputJsonValue,
+          },
+        });
+
+        const analysisResult = analyzeResponse({ rawResponse: answer.content, entities, structuredCitations });
+        await tx.analysis.create({
+          data: {
+            evidenceId: evidence.id,
+            analysisVersion: ANALYSIS_VERSION,
+            brandMentioned: analysisResult.brandMentioned,
+            mentionPosition: analysisResult.mentionPosition,
+            recommended: analysisResult.recommended,
+            sentiment: analysisResult.sentiment,
+            mentions: { create: analysisResult.mentions },
+            citations: { create: analysisResult.citations },
+          },
+        });
+
+        await tx.retestItem.update({
+          where: { id: item.id },
+          data: { runId: run.id, evidenceId: evidence.id, status: "SUCCEEDED", completedAt: new Date() },
+        });
+      });
+    } catch {
+      await this.failRealItem(retestRun, item, monitorTaskId, startedAt, "PERSISTENCE_FAILED", "Provider 已返回，但证据写入失败，未保存任何证据；可重新执行该重测");
+    }
+  }
+
+  private async failRealItem(
+    retestRun: { engineId: string | null },
+    item: { id: string; queryId: string },
+    monitorTaskId: string,
+    startedAt: Date,
+    errorCode: string,
+    errorMessage: string,
+  ) {
+    const run = await this.db.client.run.create({
       data: {
-        runId: run.id,
-        queryText: item.queryText,
-        rawPrompt: response.rawPrompt,
-        rawResponse: response.content,
-        provider: response.provider,
-        engineKey: retestRun.engineKey,
-        engineName: retestRun.engineName ?? retestRun.engineKey,
-        requestedModel: response.requestedModel,
-        responseModel: response.responseModel,
-        model: response.model,
-        modelVersion: response.modelVersion,
-        retrievalMode: response.retrievalMode,
-        sourceType: response.sourceType,
-        metadata: JSON.parse(JSON.stringify(metadata)) as Prisma.InputJsonValue,
-        entitySnapshot: entities as unknown as Prisma.InputJsonValue,
+        monitorTaskId,
+        queryId: item.queryId,
+        engineId: retestRun.engineId!,
+        status: "FAILED",
+        attempt: 1,
+        errorCode,
+        errorMessage,
+        startedAt,
+        completedAt: new Date(),
       },
     });
-
-    const analysisResult = analyzeResponse({ rawResponse: response.content, entities, structuredCitations });
-    await this.db.client.analysis.create({
-      data: {
-        evidenceId: evidence.id,
-        analysisVersion: ANALYSIS_VERSION,
-        brandMentioned: analysisResult.brandMentioned,
-        mentionPosition: analysisResult.mentionPosition,
-        recommended: analysisResult.recommended,
-        sentiment: analysisResult.sentiment,
-        mentions: { create: analysisResult.mentions },
-        citations: { create: analysisResult.citations },
-      },
-    });
-
     await this.db.client.retestItem.update({
       where: { id: item.id },
-      data: { runId: run.id, evidenceId: evidence.id, status: "SUCCEEDED", completedAt: new Date() },
+      data: { runId: run.id, status: "FAILED", errorCode, errorMessage, completedAt: new Date() },
     });
   }
 

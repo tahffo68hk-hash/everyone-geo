@@ -5,13 +5,26 @@ import cookieParser from "cookie-parser";
 import request from "supertest";
 import { randomUUID } from "node:crypto";
 import { prisma } from "@geo/database";
-import { DeepSeekProvider, LLMProviderRegistry, MockProvider, QwenProvider, enginePresentation, type FetchLike } from "@geo/llm";
+import { DeepSeekProvider, LLMProviderRegistry, MockProvider, QwenProvider, enginePresentation, type FetchLike, type LLMProvider } from "@geo/llm";
 import { AppModule } from "../src/app.module";
 import { RETEST_PROVIDER_REGISTRY } from "../src/retest-orchestration/retest-provider-registry";
 
 // Real-provider retests must store what the provider actually answered. Everything here runs against a
 // local stub transport: the DeepSeek provider gets its own env with a fake key and an unroutable base URL,
 // and globalThis.fetch is replaced so any stray real HTTP call fails the test instead of reaching a paid API.
+function withUnstorableOverride(inner: LLMProvider, content: () => string | null): LLMProvider {
+  return {
+    provider: inner.provider,
+    sourceType: inner.sourceType,
+    retrievalMode: inner.retrievalMode,
+    async execute(request) {
+      const response = await inner.execute(request);
+      const override = content();
+      return override === null ? response : { ...response, content: override };
+    },
+  };
+}
+
 describe("Retest with a real provider (stubbed transport)", () => {
   let app: INestApplication;
   let http: any;
@@ -25,13 +38,16 @@ describe("Retest with a real provider (stubbed transport)", () => {
   const stubAnswer = "这是 Provider 的真实回答：没有提到任何具体品牌。";
   const stubCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
   let stubStatus = 200;
+  let stubContent = stubAnswer;
+  // Set to make the provider hand back an answer PostgreSQL cannot store (bypasses the provider's own mapping).
+  let unstorableContent: string | null = null;
 
   const stubFetch: FetchLike = async (url, init) => {
     stubCalls.push({ url, body: JSON.parse(init.body) });
     const payload = {
       id: `stub-${stubCalls.length}`,
       model: "deepseek-v4-flash",
-      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: stubAnswer } }],
+      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: stubContent } }],
       usage: { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 },
     };
     return { ok: stubStatus === 200, status: stubStatus, text: async () => JSON.stringify(payload) };
@@ -61,7 +77,7 @@ describe("Retest with a real provider (stubbed transport)", () => {
       .overrideProvider(RETEST_PROVIDER_REGISTRY)
       .useValue(new LLMProviderRegistry()
         .register(new MockProvider())
-        .register(new DeepSeekProvider({ fetch: stubFetch, env: providerEnv }))
+        .register(withUnstorableOverride(new DeepSeekProvider({ fetch: stubFetch, env: providerEnv }), () => unstorableContent))
         .register(new QwenProvider({ fetch: stubFetch, env: providerEnv })))
       .compile();
     app = moduleRef.createNestApplication();
@@ -121,6 +137,8 @@ describe("Retest with a real provider (stubbed transport)", () => {
   beforeEach(() => {
     stubCalls.length = 0;
     stubStatus = 200;
+    stubContent = stubAnswer;
+    unstorableContent = null;
   });
 
   const createRetest = (body: Record<string, unknown>) =>
@@ -191,5 +209,27 @@ describe("Retest with a real provider (stubbed transport)", () => {
     const run = await prisma.retestRun.findUniqueOrThrow({ where: { id: res.body.id } });
     expect(run.requestedModel).toBe(enginePresentation("qwen", {}).model);
     expect(run.responseModel).toBeNull();
+  });
+
+  it("a persistence failure after the provider answered fails the item and leaves the run retryable, not stuck RUNNING", async () => {
+    unstorableContent = "回答\u0000无法写入";
+    const failed = await createRetest({ provider: "deepseek", queryIds: queryIds.slice(0, 1) }).expect(201);
+    expect(failed.body.status).toBe("FAILED");
+    expect(stubCalls).toHaveLength(1);
+    const items = await prisma.retestItem.findMany({ where: { retestRunId: failed.body.id } });
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ status: "FAILED", errorCode: "PERSISTENCE_FAILED", evidenceId: null });
+    // Nothing from the failed write survives: no SUCCEEDED run without evidence, no orphan evidence.
+    const orphanRuns = await prisma.run.findMany({ where: { queryId: queryIds[0], status: "SUCCEEDED", evidence: null } });
+    expect(orphanRuns).toHaveLength(0);
+    expect(await prisma.evidence.count({ where: { metadata: { path: ["retestItemId"], equals: items[0].id } } })).toBe(0);
+
+    unstorableContent = null;
+    const retried = await request(http).post(`/retests/${failed.body.id}/process`).set("Cookie", cookies).send({}).expect(200);
+    expect(retried.body.status).toBe("COMPLETED");
+    expect(stubCalls).toHaveLength(2);
+    const retriedItem = await prisma.retestItem.findUniqueOrThrow({ where: { id: items[0].id } });
+    expect(retriedItem.status).toBe("SUCCEEDED");
+    expect(retriedItem.evidenceId).toBeTruthy();
   });
 });
