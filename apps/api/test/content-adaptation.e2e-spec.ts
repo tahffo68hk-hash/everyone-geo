@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { prisma } from "@geo/database";
 import { AppModule } from "../src/app.module";
 import { constrainAdaptationChannel, adaptationIdempotencyKey } from "../src/ai/content-adaptation";
-import { adaptationBudgetAllowsCall, assessAdaptationBudget } from "../src/ai/adaptation-budget";
+import { ADAPTATION_MAX_OUTPUT_TOKENS, adaptationBudgetAllowsCall, assessAdaptationBudget } from "../src/ai/adaptation-budget";
 
 process.env.ENABLE_REAL_PROVIDERS = "false";
 process.env.EXTERNAL_PUBLISHING_ENABLED = "false";
@@ -81,7 +81,8 @@ describe("content adaptation constraints", () => {
     const budget = assessAdaptationBudget("你是编辑", "原文标题：门禁\n原文正文：隔离正文");
     expect(adaptationBudgetAllowsCall(budget)).toBe(true);
     expect(budget.model).toBe("deepseek-flash");
-    expect(budget.maxOutputTokens).toBe(1536);
+    expect(budget.maxOutputTokens).toBe(ADAPTATION_MAX_OUTPUT_TOKENS);
+    // The output cap was raised on purpose (52e9fea); the cost bound is the property that must hold.
     expect(budget.worstCaseUsd).toBeLessThan(0.01);
   });
 });
@@ -157,8 +158,14 @@ describe("AI content channel adaptation e2e", () => {
     expect(xhs.body).toContain("隔离适配正文");
     expect(xhs.videoScript).toBeNull();
     expect(wechat.videoScript).toBeNull();
-    expect(douyin.videoScript).toContain("口播沿用原文");
+    expect(douyin.videoScript).toContain("口播");
     expect(await prisma.publication.count({ where: { draftId } })).toBe(0);
+    const successfulAdaptations = () => prisma.aiGeneration.count({
+      where: { entityId: draftId, feature: "content_channel_adaptation", status: "SUCCESS" },
+    });
+    // One generation row per channel; a replay must add none, force must add one per channel.
+    const afterFirst = await successfulAdaptations();
+    expect(afterFirst).toBe(3);
 
     const replay = await client
       .post(`/projects/${projectId}/content-drafts/${draftId}/ai/channel-adaptation`)
@@ -166,18 +173,15 @@ describe("AI content channel adaptation e2e", () => {
       .expect(200);
     expect(replay.body.replayed).toBe(true);
     expect(replay.body.generationId).toBe(res.body.generationId);
-    expect(await prisma.aiGeneration.count({
-      where: { entityId: draftId, feature: "content_channel_adaptation", status: "SUCCESS" },
-    })).toBe(1);
+    expect(replay.body.provider).toBe("mock");
+    expect(await successfulAdaptations()).toBe(afterFirst);
 
     const forced = await client
       .post(`/projects/${projectId}/content-drafts/${draftId}/ai/channel-adaptation`)
       .send({ provider: "mock", force: true, channels: ["XIAOHONGSHU", "WECHAT_OFFICIAL_ACCOUNT", "DOUYIN"] })
       .expect(200);
     expect(forced.body.replayed).toBe(false);
-    expect(await prisma.aiGeneration.count({
-      where: { entityId: draftId, feature: "content_channel_adaptation", status: "SUCCESS" },
-    })).toBe(2);
+    expect(await successfulAdaptations()).toBe(afterFirst + 3);
   });
 
   it("rejects another organization and unknown channels", async () => {
@@ -193,6 +197,46 @@ describe("AI content channel adaptation e2e", () => {
       .post(`/projects/${projectId}/content-drafts/${draftId}/ai/channel-adaptation`)
       .send({ provider: "qwen", channels: ["XIAOHONGSHU"] })
       .expect(400);
+  });
+
+  describe("cached mock channels never satisfy a real-provider request", () => {
+    const saved: Record<string, string | undefined> = {};
+    const scrubbed = ["DEEPSEEK_API_KEY", "QWEN_API_KEY", "FORCE_REAL_AI"];
+    beforeAll(() => {
+      for (const key of scrubbed) {
+        saved[key] = process.env[key];
+        delete process.env[key];
+      }
+      process.env.ENABLE_REAL_PROVIDERS = "false";
+    });
+    afterAll(() => {
+      for (const key of scrubbed) if (saved[key] !== undefined) process.env[key] = saved[key];
+    });
+
+    const adapt = (body: Record<string, unknown>) =>
+      client.post(`/projects/${projectId}/content-drafts/${draftId}/ai/channel-adaptation`).send(body);
+
+    it("rejects a non-DeepSeek paid provider even when every channel is already cached by mock", async () => {
+      await adapt({ provider: "mock", channels: ["XIAOHONGSHU"] }).expect(200);
+      const before = await prisma.aiGeneration.count({ where: { entityId: draftId } });
+      await adapt({ provider: "qwen", channels: ["XIAOHONGSHU"] }).expect(400);
+      await adapt({ provider: "qwen", channels: ["XIAOHONGSHU", "DOUYIN"] }).expect(400);
+      expect(await prisma.aiGeneration.count({ where: { entityId: draftId } })).toBe(before);
+    });
+
+    it("does not return mock output labeled as a real DeepSeek generation", async () => {
+      await adapt({ provider: "mock", channels: ["XIAOHONGSHU", "DOUYIN"] }).expect(200);
+      const res = await adapt({ provider: "deepseek", channels: ["XIAOHONGSHU", "DOUYIN"] }).expect(200);
+      expect(res.body.replayed).toBe(false);
+      for (const channel of res.body.channels as Array<{ channel: string; status: string; generationMode: string }>) {
+        // Real providers are disabled here, so the only honest outcome is a per-channel failure.
+        expect(channel.generationMode).not.toBe("MOCK");
+        expect(channel.status).toBe("FAILED");
+      }
+      expect(await prisma.aiGeneration.count({
+        where: { entityId: draftId, feature: "content_channel_adaptation", status: "SUCCESS", provider: { not: "mock" } },
+      })).toBe(0);
+    });
   });
 
   it("confirmed script enters the existing manual package without marking a public asset", async () => {
@@ -219,7 +263,8 @@ describe("AI content channel adaptation e2e", () => {
       })
       .expect(201);
     expect(batch.body.items[0].replayed).toBeFalsy();
-    expect(batch.body.items[0].manualPackage.videoScript).toContain("口播沿用原文");
+    expect(douyin.videoScript).toContain("口播");
+    expect(batch.body.items[0].manualPackage.videoScript).toBe(douyin.videoScript);
     expect(batch.body.items[0].manualPackage.title).toBe(douyin.title);
     expect(batch.body.items[0].status).toBe("PENDING");
     expect(await prisma.publishedAsset.count({ where: { draftId } })).toBe(0);
@@ -240,6 +285,6 @@ describe("AI content channel adaptation e2e", () => {
       .expect(201);
     expect(again.body.items[0].replayed).toBe(true);
     expect(again.body.items[0].manualPackage.title).toBe(douyin.title);
-    expect(again.body.items[0].manualPackage.videoScript).toContain("口播沿用原文");
+    expect(again.body.items[0].manualPackage.videoScript).toBe(douyin.videoScript);
   });
 });

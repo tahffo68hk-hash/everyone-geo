@@ -2,10 +2,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
 import type { Entity } from '@geo/core';
 import { analyzeEvidence, evidenceData, snapshotEntities } from './evidence';
-import { UnrecoverableError, type Job } from 'bullmq';
+import { DelayedError, UnrecoverableError, type Job } from 'bullmq';
 import type { PrismaClient } from '@geo/database';
 import {
-  claimRun, settleRun, runJobSchema, runResultSchema, MAX_RUN_ATTEMPTS,
+  claimRun, settleRun, runJobSchema, runResultSchema, MAX_RUN_ATTEMPTS, RunLeaseHeldError,
   type RunJob, type RunResult,
 } from '@geo/queue';
 import {
@@ -33,6 +33,13 @@ const messages: Record<string, string> = {
   PROVIDER_EMPTY_RESPONSE: 'Provider returned an empty response.',
   PROVIDER_INVALID_RESPONSE: 'Provider returned a malformed response.',
 };
+
+const RUN_LEASE_MARGIN_MS = 5000;
+
+/** Longest an attempt can legitimately hold a run: the bounded provider call plus persistence. */
+export function runLeaseMs(timeoutMs: number, realTimeoutMs: number): number {
+  return Math.max(timeoutMs, realTimeoutMs) + RUN_LEASE_MARGIN_MS;
+}
 
 export class ExecutionError extends Error {
   constructor(public readonly code: keyof typeof messages) { super(messages[code] ?? messages.WORKER_ERROR); }
@@ -121,12 +128,22 @@ export function createRunProcessor(db: PrismaClient, options: {
   const realTimeoutMs = options.realTimeoutMs ?? DEFAULT_REAL_PROVIDER_TIMEOUT_MS;
   const logger = options.logger ?? jsonLogger;
   const registry = options.registry ?? createProviderRegistry();
-  return async (job: Job<RunJob>): Promise<RunResult | undefined> => {
+  const leaseMs = runLeaseMs(timeoutMs, realTimeoutMs);
+  return async (job: Job<RunJob>, token?: string): Promise<RunResult | undefined> => {
     const payload = runJobSchema.safeParse(job.data);
     if (!payload.success) throw new UnrecoverableError('INVALID_JOB_PAYLOAD');
     let run;
-    try { run = await claimRun(db, payload.data.runId, MAX_RUN_ATTEMPTS); }
-    catch { throw new Error('PERSISTENCE_FAILED'); }
+    try { run = await claimRun(db, payload.data.runId, MAX_RUN_ATTEMPTS, { leaseMs }); }
+    catch (error) {
+      if (error instanceof RunLeaseHeldError) {
+        // A stalled-job redelivery while the first attempt is still in flight: wait for it, don't call the provider twice.
+        logger({ component: 'worker', runId: payload.data.runId, jobId: job.id, status: 'DEFERRED', reason: 'RUN_LEASE_HELD' });
+        if (!token) throw new Error('RUN_LEASE_HELD');
+        await job.moveToDelayed(error.retryAt.getTime(), token);
+        throw new DelayedError();
+      }
+      throw new Error('PERSISTENCE_FAILED');
+    }
     if (!run) return undefined; // Deleted or terminal run: replay is a no-op.
     const started = performance.now();
     const context = {

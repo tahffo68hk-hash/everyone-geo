@@ -1,5 +1,8 @@
 import { validateCapabilityOutput, CAPABILITY_SCHEMAS } from '../src/ai/contracts';
 import { validateDeepSchema } from '../src/ai/contracts/schema-validator';
+import { CONTENT_ADAPTATION_FEATURE } from '../src/ai/content-adaptation';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 describe('AI Contracts & Deep Schema Validation', () => {
   it('should validate query_set_generation schema with valid payload', () => {
@@ -98,9 +101,17 @@ describe('AI Contracts & Deep Schema Validation', () => {
     expect(result.errors).toContain('items[1].score must be at most 100');
   });
 
-  it('all 27 capability schemas should be registered', () => {
-    const registeredFeatures = Object.keys(CAPABILITY_SCHEMAS);
-    expect(registeredFeatures.length).toBe(27);
+  // validateCapabilityOutput() treats an unregistered feature as unconstrained, so a capability added to
+  // AiService without a schema would silently skip output validation. Check the contract, not a count.
+  it('every AI capability called by AiService has a registered output schema, and no schema is orphaned', () => {
+    const source = readFileSync(join(__dirname, '../src/ai/ai.service.ts'), 'utf8');
+    const called = new Set([...source.matchAll(/feature: "([a-z_]+)"/g)].map((m) => m[1]));
+    called.add(CONTENT_ADAPTATION_FEATURE);
+    const registered = Object.keys(CAPABILITY_SCHEMAS);
+
+    expect(called.size).toBeGreaterThan(0);
+    expect([...called].filter((feature) => !registered.includes(feature))).toEqual([]);
+    expect(registered.filter((feature) => !called.has(feature))).toEqual([]);
   });
 });
 

@@ -16,7 +16,7 @@ type Project = { id: string; name: string };
 type ReportRow = { id: string; suiteName: string; suiteVersion: string; metricSource: string; generatedAt: string };
 type DiagnosisRow = {
   id: string; reportId: string; diagnosisVersion: string; status: string;
-  generatedAt: string; findingCount?: number | null;
+  generatedAt: string; findingCount?: number | null; staleSampleScope?: boolean;
   summary: { severityCounts: { HIGH: number; MEDIUM: number; LOW: number; INFO: number }; findingCount: number } | null;
 };
 
@@ -165,6 +165,9 @@ export default function DiagnosisListPage() {
                         <Link href={`/app/diagnosis/${diagnosis.id}`} className="font-semibold text-slate-900 hover:text-indigo-600 transition">
                           {report.suiteName} {formatVersion(report.suiteVersion)}
                         </Link>
+                        {diagnosis.staleSampleScope && (
+                          <span className="ml-2 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 border border-amber-200">旧样本口径，需重新生成</span>
+                        )}
                       </td>
                       <td>
                         <span className="px-2 py-0.5 rounded bg-slate-100 text-xs text-slate-600 border border-slate-200">

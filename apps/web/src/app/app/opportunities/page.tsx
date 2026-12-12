@@ -28,7 +28,7 @@ type Opportunity = {
   competitors: Array<{ canonicalName: string; competitorType: string | null }>;
   createdAt: string;
 };
-type Row = { opp: Opportunity; run: OppRun };
+type Row = { opp: Opportunity; run: OppRun; staleDiagnosis: boolean };
 
 const PRIO_BADGE: Record<string, string> = {
   HIGH: "bg-red-100 text-red-800", MEDIUM: "bg-amber-100 text-amber-800", LOW: "bg-blue-100 text-blue-800",
@@ -75,7 +75,7 @@ function OpportunitiesInner() {
         const collected: Row[] = [];
         for (const report of reports) {
           try {
-            const diags = await api<Array<{ id: string }>>(`/reports/${report.id}/diagnoses`);
+            const diags = await api<Array<{ id: string; staleSampleScope?: boolean }>>(`/reports/${report.id}/diagnoses`);
             for (const d of diags) {
               try {
                 const recRuns = await api<Array<{ id: string }>>(`/diagnoses/${d.id}/recommendations`);
@@ -85,7 +85,7 @@ function OpportunitiesInner() {
                     for (const oppRun of oppRuns) {
                       try {
                         const res = await api<{ opportunities: Opportunity[] }>(`/opportunity-runs/${oppRun.id}/opportunities`);
-                        for (const opp of res.opportunities) collected.push({ opp, run: oppRun });
+                        for (const opp of res.opportunities) collected.push({ opp, run: oppRun, staleDiagnosis: d.staleSampleScope === true });
                       } catch { /* 单个 run 无可读机会时忽略 */ }
                     }
                   } catch { /* 单个建议 run 无机会 run 时忽略 */ }
@@ -224,7 +224,7 @@ function OpportunitiesInner() {
               </thead>
               <tbody>
                 {visible.map(row => {
-                  const { opp, run } = row;
+                  const { opp, run, staleDiagnosis } = row;
                   return (
                     <tr key={opp.id} className="h-11 border-b border-slate-100 align-middle transition-colors last:border-0 hover:bg-slate-50">
                       <td className="px-3">
@@ -240,6 +240,7 @@ function OpportunitiesInner() {
                         <span className="text-[11px] text-slate-400">
                           {run.metadata?.suiteName ? `${run.metadata.suiteName} v${run.metadata.suiteVersion ?? ""}` : "—"}
                           {run.metadata?.metricSource && run.metadata.metricSource !== "real" ? " · 演示数据" : ""}
+                          {staleDiagnosis && <span className="text-amber-800" title="来源诊断按旧样本口径生成，问题数可能与报告不一致"> · 旧口径诊断</span>}
                         </span>
                       </td>
                       <td className="whitespace-nowrap px-3 text-slate-600">{formatOpportunityAsset(opp.opportunityType)}</td>

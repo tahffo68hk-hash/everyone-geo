@@ -50,6 +50,7 @@ describe("M10A Publication Lineage Foundation E2E", () => {
   let connectionId: string;
   let publicationId: string;
   let publishedAssetId: string;
+  let realReceiptAttemptId: string;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
@@ -245,6 +246,32 @@ describe("M10A Publication Lineage Foundation E2E", () => {
   });
 
   it("2. 确认平台落地资产 (PLATFORM_CONFIRMED) 并推进排期状态至 DONE", async () => {
+    // Mock 发布回执不是平台回执：拒绝，且不写资产、不推进排期。
+    const mockOnly = await owner
+      .post(`/publications/${publicationId}/confirm-asset`)
+      .send({
+        verificationStatus: "PLATFORM_CONFIRMED",
+        canonicalUrl: "https://mp.weixin.qq.com/s/authentic-geolens-post-888",
+        externalAssetId: "wx_article_888999",
+        sourceType: "PLATFORM_PUBLISH",
+      });
+    expect(mockOnly.status).toBe(400);
+    expect(await prisma.publishedAsset.count({ where: { publicationId } })).toBe(0);
+    expect((await prisma.contentScheduleItem.findUnique({ where: { id: scheduleItemId } }))?.productionStatus).not.toBe("DONE");
+
+    realReceiptAttemptId = (await prisma.publicationAttempt.create({
+      data: {
+        publicationId,
+        idempotencyKey: `real-receipt-${suffix}`,
+        channel: "WECHAT",
+        attemptNo: 2,
+        status: "PUBLISHED",
+        publisher: "real",
+        externalId: "wx_article_888999",
+        externalUrl: "https://mp.weixin.qq.com/s/authentic-geolens-post-888",
+      },
+    })).id;
+
     const confirmRes = await owner
       .post(`/publications/${publicationId}/confirm-asset`)
       .send({
@@ -498,13 +525,128 @@ describe("M10A Publication Lineage Foundation E2E", () => {
     expect(ids).toContain(publishedAssetId);
     expect(ids).toContain(secondAsset.body.id);
 
-    // 验证所有 PublicationAttempt 的 publisher 恒为 mock，Real External Writes = 0
+    // 验证服务端产生的 PublicationAttempt 的 publisher 恒为 mock，Real External Writes = 0
+    // （测试 2 写入的真实回执 fixture 除外）
     const attempts = await prisma.publicationAttempt.findMany({
-      where: { publicationId },
+      where: { publicationId, id: { not: realReceiptAttemptId } },
     });
     expect(attempts.length).toBeGreaterThanOrEqual(1);
     for (const att of attempts) {
       expect(att.publisher).toBe("mock");
     }
+  });
+
+  it("11. 人工辅助确认不能升级为 PLATFORM_CONFIRMED", async () => {
+    const pub = await prisma.publication.create({
+      data: {
+        organizationId: orgId,
+        projectId,
+        draftId,
+        revisionId,
+        connectionId,
+        channel: "WECHAT",
+        title: "人工辅助发布",
+        payload: JSON.stringify({ body: "人工发布正文" }),
+        status: "PENDING",
+        idempotencyKey: `manual-${suffix}`,
+        createdById: ownerUserId,
+      },
+    });
+    const canonicalUrl = "https://mp.weixin.qq.com/s/manual-assisted-777";
+    await owner
+      .post(`/publications/${pub.id}/confirm-manual-published`)
+      .send({ canonicalUrl, verificationNote: "运营人工发布后回填" })
+      .expect(200);
+    const before = await prisma.publishedAsset.count({ where: { publicationId: pub.id } });
+
+    const viaConfirm = await owner
+      .post(`/publications/${pub.id}/confirm-asset`)
+      .send({ verificationStatus: "PLATFORM_CONFIRMED", canonicalUrl: `${canonicalUrl}?v=2`, sourceType: "PLATFORM_PUBLISH" });
+    expect(viaConfirm.status).toBe(400);
+
+    const viaManualEntry = await owner
+      .post(`/projects/${projectId}/published-assets`)
+      .send({
+        projectId,
+        draftId,
+        publicationId: pub.id,
+        platform: "WECHAT",
+        title: "人工发布冒充平台确认",
+        canonicalUrl: `${canonicalUrl}?v=3`,
+        verificationStatus: "PLATFORM_CONFIRMED",
+      });
+    expect(viaManualEntry.status).toBe(400);
+
+    expect(await prisma.publishedAsset.count({ where: { publicationId: pub.id } })).toBe(before);
+    expect(await prisma.publishedAsset.count({
+      where: { publicationId: pub.id, verificationStatus: "PLATFORM_CONFIRMED" },
+    })).toBe(0);
+  });
+
+  it("12. PLATFORM_CONFIRMED 的链接与平台 ID 必须与真实回执一致", async () => {
+    const receiptUrl = "https://mp.weixin.qq.com/s/Receipt-Post-321";
+    const receiptId = "wx_article_321";
+    const makePub = async (tag: string, receipt: { externalId: string | null; externalUrl: string | null }) => {
+      const pub = await prisma.publication.create({
+        data: {
+          organizationId: orgId, projectId, draftId, revisionId, connectionId,
+          channel: "WECHAT", title: `回执匹配 ${tag}`, payload: JSON.stringify({ body: "正文" }),
+          status: "PUBLISHED", idempotencyKey: `receipt-match-${tag}-${suffix}`, createdById: ownerUserId,
+        },
+      });
+      const attempt = await prisma.publicationAttempt.create({
+        data: {
+          publicationId: pub.id, idempotencyKey: `receipt-match-att-${tag}-${suffix}`, channel: "WECHAT",
+          status: "PUBLISHED", publisher: "real", ...receipt,
+        },
+      });
+      return { pubId: pub.id, attemptId: attempt.id };
+    };
+    const confirm = (pubId: string, body: Record<string, string>) =>
+      owner.post(`/publications/${pubId}/confirm-asset`)
+        .send({ verificationStatus: "PLATFORM_CONFIRMED", sourceType: "PLATFORM_PUBLISH", ...body });
+
+    const full = await makePub("full", { externalId: receiptId, externalUrl: receiptUrl });
+    const rejected: Array<Record<string, string>> = [
+      { canonicalUrl: "https://mp.weixin.qq.com/s/another-post-999" },
+      { externalAssetId: "wx_article_999" },
+      { canonicalUrl: "https://mp.weixin.qq.com/s/another-post-999", externalAssetId: receiptId },
+      { canonicalUrl: receiptUrl, externalAssetId: "wx_article_999" },
+      // 路径大小写、查询串、协议、子域名都可能指向另一篇内容，不做归一化
+      { canonicalUrl: "https://mp.weixin.qq.com/s/receipt-post-321" },
+      { canonicalUrl: `${receiptUrl}?idx=2` },
+      { canonicalUrl: "http://mp.weixin.qq.com/s/Receipt-Post-321" },
+      { canonicalUrl: "https://weixin.qq.com/s/Receipt-Post-321" },
+    ];
+    for (const body of rejected) {
+      const res = await confirm(full.pubId, body);
+      expect({ body, status: res.status }).toEqual({ body, status: 400 });
+    }
+    expect(await prisma.publishedAsset.count({ where: { publicationId: full.pubId } })).toBe(0);
+
+    // 主机大小写、默认端口、片段、末尾斜杠只是同一地址的不同写法：接受，并以回执记录的标识落库
+    const ok = await confirm(full.pubId, { canonicalUrl: "https://MP.Weixin.QQ.com:443/s/Receipt-Post-321/#top" }).expect(201);
+    expect(ok.body.canonicalUrl).toBe(receiptUrl);
+    expect(ok.body.externalAssetId).toBe(receiptId);
+    expect(ok.body.publicationAttemptId).toBe(full.attemptId);
+    const again = await confirm(full.pubId, { canonicalUrl: receiptUrl, externalAssetId: receiptId }).expect(201);
+    expect(again.body.id).toBe(ok.body.id);
+    expect(await prisma.publishedAsset.count({ where: { publicationId: full.pubId } })).toBe(1);
+
+    // 回执只记录了平台 ID：提交的链接无从核对，拒绝；仅提交匹配的 ID 则接受
+    const idOnly = await makePub("id-only", { externalId: receiptId, externalUrl: null });
+    expect((await confirm(idOnly.pubId, { canonicalUrl: receiptUrl })).status).toBe(400);
+    expect((await confirm(idOnly.pubId, { canonicalUrl: receiptUrl, externalAssetId: receiptId })).status).toBe(400);
+    const idOk = await confirm(idOnly.pubId, { externalAssetId: receiptId }).expect(201);
+    expect(idOk.body.canonicalUrl).toBeNull();
+
+    // 手工录入入口使用同一规则
+    const manual = await makePub("manual", { externalId: receiptId, externalUrl: receiptUrl });
+    const manualRes = await owner.post(`/projects/${projectId}/published-assets`).send({
+      projectId, draftId, publicationId: manual.pubId, platform: "WECHAT", title: "手工录入错配回执",
+      canonicalUrl: "https://mp.weixin.qq.com/s/another-post-999", verificationStatus: "PLATFORM_CONFIRMED",
+    });
+    expect(manualRes.status).toBe(400);
+    expect(await prisma.publishedAsset.count({ where: { publicationId: manual.pubId } })).toBe(0);
   });
 });

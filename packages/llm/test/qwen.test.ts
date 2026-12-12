@@ -183,3 +183,12 @@ test('qwen：enginePresentation / registry 接入', () => {
   assert.equal(registry.resolve('qwen')?.provider, 'qwen');
   assert.equal(registry.resolve('deepseek'), undefined);
 });
+
+test('qwen：answer with NUL characters → replaced with U+FFFD so PostgreSQL can store it', async () => {
+  const fetch: FetchLike = async () => jsonResponse({
+    id: 'chatcmpl-nul', model: 'qwen-plus',
+    choices: [{ index: 0, message: { role: 'assistant', content: '推荐\u0000ProjectMentor' }, finish_reason: 'stop' }],
+  });
+  const response = await new QwenProvider({ fetch, env: env() }).execute(baseRequest());
+  assert.equal(response.content, '推荐\uFFFDProjectMentor');
+});

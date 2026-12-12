@@ -1,5 +1,6 @@
 import * as crypto from "node:crypto";
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import { fingerprintQuerySet, type QueryFingerprintRow } from "@geo/core";
 import type { Prisma } from "@geo/database";
 import { PrismaService } from "../prisma.service";
 import { TenantService } from "../common/tenant.service";
@@ -91,7 +92,8 @@ export class ReportsService {
     }
 
     const evidenceRows = await this.evidenceRows(taskId, analysisVersion);
-    const analyzedCount = evidenceRows.filter(row => row.evidence?.analysis !== null).length;
+    // Completion includes brand checks, but only successful runs with this version's analysis.
+    const analyzedCount = evidenceRows.filter(row => row.runStatus === "SUCCEEDED" && row.evidence?.analysis != null).length;
 
     // 全失败（0 成功）也允许出报告（保留失败分母），但若有成功样本就必须有分析行。
     const succeededRuns = evidenceRows.filter(row => row.runStatus === "SUCCEEDED").length;
@@ -359,9 +361,10 @@ export class ReportsService {
 
     // 成功样本差异（denominator 完整性）提示
     const warnings: string[] = [];
-    if (a.succeededRuns !== b.succeededRuns) {
+    const differentPlans = snapA.plannedRuns != null && snapB.plannedRuns != null && snapA.plannedRuns !== snapB.plannedRuns;
+    if (a.succeededRuns !== b.succeededRuns || differentPlans) {
       warnings.push(
-        `成功样本：报告 A ${a.succeededRuns}/${a.completedRuns + a.failedRuns} · 报告 B ${b.succeededRuns}/${b.completedRuns + b.failedRuns}；样本完整性不同，比较需谨慎。`,
+        `成功样本：报告 A ${a.succeededRuns}/${snapA.plannedRuns ?? "—"} · 报告 B ${b.succeededRuns}/${snapB.plannedRuns ?? "—"}；样本完整性不同，比较需谨慎。`,
       );
     }
     if (verdict === "PARTIALLY_COMPARABLE" && providerDiff) {
@@ -624,6 +627,7 @@ export class ReportsService {
         ? { id: row.competitorSetId, name: row.competitorSetName, version: row.competitorSetVersion }
         : null,
       completion: {
+        plannedRuns: snapshot.plannedRuns ?? null,
         completedRuns: row.completedRuns,
         succeededRuns: row.succeededRuns,
         failedRuns: row.failedRuns,
@@ -638,6 +642,7 @@ export class ReportsService {
       return {
         ...base,
         summary: {
+          metricQueryFingerprint: metricQueryFingerprint(snapshot.byQuery),
           visibilityRate: overall?.visibilityRate ?? null,
           recommendationRate: overall?.recommendationRate ?? null,
         },
@@ -674,13 +679,24 @@ interface SnapshotOverall {
 }
 interface Snapshot {
   metricVersion: string;
+  plannedRuns?: number | null;
   metricSource: string;
   analysisVersion: string;
   overall: SnapshotOverall;
   byCategory: Array<{ category: string; queryEligibleCount: number; queryMentionedCount: number; metrics: MetricsLike }>;
-  byQuery: Array<Record<string, unknown>>;
+  byQuery: Array<Pick<QueryFingerprintRow, "queryText" | "category" | "intent" | "sortOrder">>;
   competitor: unknown;
 }
+
+// Enabling different questions can leave the suite version and sample size unchanged.
+// Hash the frozen metric questions, excluding ids and observed answers.
+function metricQueryFingerprint(rows: Snapshot["byQuery"]): string | null {
+  if (!Array.isArray(rows) || !rows.length || rows.some(row => typeof row?.queryText !== "string" || !row.queryText.trim())) return null;
+  return fingerprintQuerySet(rows.map(({ queryText, category, intent, sortOrder }) => ({
+    queryText, category, intent, sortOrder, locale: null, weight: null, sanity: null,
+  })));
+}
+
 interface MetricsLike {
   visibilityRate: number | null; recommendationRate: number | null;
   averageMentionPosition: number | null; shareOfVoice: number | null;

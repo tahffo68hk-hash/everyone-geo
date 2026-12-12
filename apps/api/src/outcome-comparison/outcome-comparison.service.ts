@@ -11,6 +11,7 @@ import {
   ObservedOutcomeSummary,
   OutcomeDeltaSnapshot,
 } from "./dto/outcome-comparison.dto";
+import { SYNTHETIC_EVIDENCE, SYNTHETIC_OUTCOME_NOTE, isSyntheticOutcome, isSyntheticSnapshot } from "./synthetic-evidence";
 
 export const DEFAULT_OUTCOME_VERSION = "m10c-outcome-v1";
 
@@ -236,6 +237,7 @@ export class OutcomeComparisonService {
       incompatibleItems: 0,
       missingBaselineItems: 0,
       missingRetestItems: 0,
+      syntheticItems: 0,
 
       mentionAbsentToPresent: 0,
       mentionPresentToAbsent: 0,
@@ -257,6 +259,10 @@ export class OutcomeComparisonService {
     };
 
     for (const o of outcomes) {
+      if (isSyntheticOutcome(o)) {
+        summary.syntheticItems++;
+        continue;
+      }
       if (o.comparisonStatus === "COMPARABLE") {
         summary.comparableItems++;
       } else if (o.comparisonStatus === "COMPARABLE_WITH_WARNING") {
@@ -369,7 +375,9 @@ export class OutcomeComparisonService {
       });
 
       // 如果已有且重测证据未变化（非初次 PENDING 后的后置完成更新），直接复用
-      if (existing && existing.comparisonStatus !== "MISSING_RETEST_EVIDENCE") {
+      const staleSyntheticRow =
+        existing && existing.comparisonStatus !== SYNTHETIC_EVIDENCE && isSyntheticOutcome(existing);
+      if (existing && existing.comparisonStatus !== "MISSING_RETEST_EVIDENCE" && !staleSyntheticRow) {
         createdOutcomes.push(existing);
         continue;
       }
@@ -443,6 +451,16 @@ export class OutcomeComparisonService {
         beforeSnapshot = this.extractEvidenceSnapshot(baselineEvidence) || {};
         deltaSnapshot = this.computeDelta(beforeSnapshot, afterSnapshot);
         summary = this.generateDeterministicSummary(deltaSnapshot);
+      }
+
+      // Mock evidence is generated, not observed: the mock retest always names the brand and cites the asset,
+      // so a delta that involves it is an artifact. Keep the snapshots for display, but mark it non-comparable.
+      if (
+        (comparisonStatus === "COMPARABLE" || comparisonStatus === "COMPARABLE_WITH_WARNING") &&
+        (isSyntheticSnapshot(beforeSnapshot) || isSyntheticSnapshot(afterSnapshot))
+      ) {
+        comparisonStatus = SYNTHETIC_EVIDENCE;
+        summary = `${SYNTHETIC_OUTCOME_NOTE} ${summary}`;
       }
 
       const row = await this.db.client.outcomeComparison.upsert({
@@ -527,8 +545,11 @@ export class OutcomeComparisonService {
       orderBy: { createdAt: "asc" },
     });
 
-    // 若尚未生成，自动触发首次生成
-    if (outcomes.length === 0) {
+    // 若尚未生成，或存在按旧规则写入、实为模拟证据的行，自动（重新）生成
+    const hasStaleSyntheticRows = outcomes.some(
+      (o) => o.comparisonStatus !== SYNTHETIC_EVIDENCE && isSyntheticOutcome(o),
+    );
+    if (outcomes.length === 0 || hasStaleSyntheticRows) {
       const generated = await this.generateRetestOutcomes(userId, retestRunId, { comparisonVersion: activeVersion });
       return generated;
     }

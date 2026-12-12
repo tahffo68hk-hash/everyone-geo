@@ -26,6 +26,7 @@ type Finding = {
 type DiagnosisRun = {
   id: string; reportId: string; diagnosisVersion: string; secondaryReportId: string | null;
   status: string; summary: Summary; generatedAt: string; metadata: { comparisonVerdict?: string | null; supportedFindingTypes?: Array<{ findingType: string; supported: boolean; reason: string }> };
+  staleSampleScope?: boolean;
 };
 type ReportIdentity = {
   suiteName: string; suiteVersion: string; provider: string; engineName: string;
@@ -73,6 +74,24 @@ export default function DiagnosisDetailPage() {
   }, [id]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const [regenBusy, setRegenBusy] = useState(false);
+  async function regenerateDiagnosis() {
+    if (!run) return;
+    setRegenBusy(true);
+    setError("");
+    try {
+      const d = await api<{ id: string }>(`/reports/${run.reportId}/diagnoses`, {
+        method: "POST",
+        body: JSON.stringify(run.secondaryReportId ? { secondaryReportId: run.secondaryReportId } : {}),
+      });
+      router.push(`/app/diagnosis/${d.id}`);
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setRegenBusy(false);
+    }
+  }
 
 
   const { projectId: contextProjectId, project } = useProjectContext();
@@ -265,6 +284,15 @@ export default function DiagnosisDetailPage() {
       </header>
 
       {error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p>}
+
+      {run?.staleSampleScope && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          <span>这份诊断按旧样本口径生成，计入了含目标品牌的自定义问题，数字与报告不一致。请按当前口径重新生成。</span>
+          <button type="button" disabled={regenBusy} onClick={() => void regenerateDiagnosis()} className="ui-button secondary compact text-xs">
+            {regenBusy ? "生成中…" : "重新生成诊断"}
+          </button>
+        </div>
+      )}
 
       {run && report && (
         <div className="surface overflow-hidden">

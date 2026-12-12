@@ -30,6 +30,8 @@ interface RunSpec {
   projectId: string; taskId: string; bRunId: string; engineId: string; provider: string;
   runStatus?: "SUCCEEDED" | "FAILED";
   sanity?: boolean;
+  queryType?: string;
+  contamination?: { status: string; matchedAlias: string | null };
   analyses?: AnalysisSpec[];
 }
 
@@ -57,6 +59,7 @@ describe("Diagnosis M7A e2e", () => {
       benchmarkRunId: spec.bRunId, benchmarkQueryId: randomUUID(), projectQueryId: query.id,
       queryText: query.text, category: ["tool-discovery", "comparison"][seq.n % 2],
       intent: `intent ${seq.n}`, locale: "zh-CN", sortOrder: seq.n, sanity: spec.sanity ?? false,
+      queryType: spec.queryType ?? null, contamination: spec.contamination ?? undefined,
     } });
     seq.n += 1;
     const evidence = await prisma.evidence.create({ data: {
@@ -350,6 +353,91 @@ describe("Diagnosis M7A e2e", () => {
     expect(visibility.queryCount).toBe(3);
     expect(sample.summary).toContain("仅包含 3 个已分析测试问题");
     expect(sample.queryCount).toBe(3);
+  });
+
+  it("含目标品牌的 CUSTOM 问题与报告一样不进入诊断分母", async () => {
+    const fixture = await mkBenchmark({
+      organizationId: ids.orgA, projectId: ids.projectA, engineId: ids.engMock,
+      provider: "mock", count: 6,
+    });
+    const discovery = (brandMentioned: boolean) => addRun({
+      projectId: ids.projectA, taskId: fixture.task.id, bRunId: fixture.bRun.id,
+      engineId: ids.engMock, provider: "mock", queryType: "DISCOVERY",
+      contamination: { status: "CLEAN", matchedAlias: null },
+      analyses: [{ version: M4, brandMentioned, recommended: brandMentioned, mentionPosition: brandMentioned ? 1 : null }],
+    });
+    for (let i = 0; i < 3; i++) await discovery(false);
+    await discovery(true);
+    for (let i = 0; i < 2; i++) {
+      await addRun({
+        projectId: ids.projectA, taskId: fixture.task.id, bRunId: fixture.bRun.id,
+        engineId: ids.engMock, provider: "mock", queryType: "CUSTOM",
+        contamination: { status: "TARGET_MENTIONED", matchedAlias: "Brand" },
+        analyses: [{ version: M4, brandMentioned: true, recommended: true, mentionPosition: 1 }],
+      });
+    }
+    const report = await makeReport(fixture.bRun.id, M4);
+    expect(report.status).toBe(201);
+    expect(report.body.metricsSnapshot.overall.visibilityRate).toBe(0.25);
+    expect(report.body.metricsSnapshot.excludedContaminatedCount).toBe(2);
+    // completion counts executed runs; the public share page must use the metric-scope count instead.
+    expect(report.body.completion.analyzedRuns).toBe(6);
+    expect(report.body.metricsSnapshot.byQuery.filter((q: any) => q.analyzed)).toHaveLength(4);
+
+    const diagnosis = await makeDiagnosis(report.body.id);
+    expect(diagnosis.status).toBe(201);
+    const result = await owner.get(`/diagnoses/${diagnosis.body.id}/findings`).expect(200);
+    const visibility = result.body.findings.find((x: any) => x.findingType === "LOW_VISIBILITY");
+    const sample = result.body.findings.find((x: any) => x.findingType === "DATA_QUALITY_WARNING" && x.title === "样本量较小");
+    expect(visibility.summary).toContain("4 个已分析测试问题中，品牌仅在 1 个回答中被提及");
+    expect(visibility.queryCount).toBe(3);
+    expect(sample.summary).toContain("仅包含 4 个已分析测试问题");
+    expect(sample.queryCount).toBe(4);
+    ids.reportCustom = report.body.id;
+    ids.diagCustom = diagnosis.body.id;
+  });
+
+  it("修复前生成的旧口径诊断不被幂等复用：重新生成后显示报告口径的数字", async () => {
+    // Simulate a row written before the scope fix: no sampleScope marker, counts that include brand-naming CUSTOM questions.
+    const stripMarker = async (id: string) => {
+      const row = await prisma.diagnosisRun.findUniqueOrThrow({ where: { id } });
+      const { sampleScope: _drop, ...rest } = row.metadata as Record<string, unknown>;
+      await prisma.diagnosisRun.update({ where: { id }, data: { metadata: rest as never } });
+    };
+    await stripMarker(ids.diagCustom);
+    await prisma.diagnosisFinding.updateMany({
+      where: { diagnosisRunId: ids.diagCustom, findingType: "LOW_VISIBILITY" },
+      data: { summary: "6 个已分析测试问题中，品牌仅在 2 个回答中被提及" },
+    });
+
+    const oldGet = await owner.get(`/diagnoses/${ids.diagCustom}`).expect(200);
+    expect(oldGet.body.staleSampleScope).toBe(true);
+
+    const regenerated = await makeDiagnosis(ids.reportCustom);
+    expect(regenerated.status).toBe(201);
+    expect(regenerated.body.id).not.toBe(ids.diagCustom);
+    expect(regenerated.body.reused).toBeUndefined();
+    expect(regenerated.body.staleSampleScope).toBe(false);
+    const fresh = await owner.get(`/diagnoses/${regenerated.body.id}/findings`).expect(200);
+    const visibility = fresh.body.findings.find((x: any) => x.findingType === "LOW_VISIBILITY");
+    expect(visibility.summary).toContain("4 个已分析测试问题中，品牌仅在 1 个回答中被提及");
+
+    const again = await makeDiagnosis(ids.reportCustom);
+    expect(again.body.id).toBe(regenerated.body.id);
+    expect(again.body.reused).toBe(true);
+
+    const list = await owner.get(`/reports/${ids.reportCustom}/diagnoses`).expect(200);
+    expect(list.body.map((x: any) => [x.id, x.staleSampleScope])).toEqual([
+      [regenerated.body.id, false],
+      [ids.diagCustom, true],
+    ]);
+
+    // A pre-fix row for a report without excluded CUSTOM questions has the same counts, so it is still reused.
+    await stripMarker(ids.diagDemo);
+    const demo = await makeDiagnosis(ids.reportDemo);
+    expect(demo.body.id).toBe(ids.diagDemo);
+    expect(demo.body.reused).toBe(true);
+    expect(demo.body.staleSampleScope).toBe(false);
   });
 
   it("m6b report（竞品集）：CRTA + COMPETITOR_DOMINANCE 触发", async () => {

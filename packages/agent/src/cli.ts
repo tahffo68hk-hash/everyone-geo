@@ -2,7 +2,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { BrandAgent } from './agent';
 import { resolveEmbeddingBackend, type EmbeddingBackendName } from './embeddings';
-import { assertEvalFloors, formatEvalMarkdown, runEval } from './eval/run';
+import { formatAblationMarkdown, runFusionAblation } from './eval/ablate';
+import { assertEvalFloors, formatEvalMarkdown, runEval, type CaseSet } from './eval/run';
 import { formatLoadMarkdown, runLoadTest } from './loadtest';
 import { buildChatRequest, completeChat, resolveSynthesizerMode } from './synthesizer';
 
@@ -23,7 +24,9 @@ async function main(): Promise<void> {
         return;
       }
     }
+    const caseSet = caseSetFlag(args);
     const report = await runEval({
+      caseSet,
       embedding,
       synthesis: llm ? 'openai-compatible' : 'extractive',
       allowNetwork: llm,
@@ -37,12 +40,26 @@ async function main(): Promise<void> {
       writeFileSync(path, JSON.stringify(report, null, 2));
       process.stderr.write(`\nWrote ${path}\n`);
     }
-    if (args.includes('--check')) {
+    if (args.includes('--check') && caseSet === 'holdout') {
+      process.stderr.write('\nHoldout set is report-only; --check floors apply to the main set.\n');
+    } else if (args.includes('--check')) {
       const problems = assertEvalFloors(report);
       if (problems.length) {
         process.stderr.write(`\nEval floor failed: ${problems.join('; ')}\n`);
         process.exitCode = 1;
       }
+    }
+    return;
+  }
+  if (command === 'ablate') {
+    const rows = await runFusionAblation();
+    process.stdout.write(formatAblationMarkdown(rows));
+    const out = flagValue(args, '--out');
+    if (out) {
+      const path = resolve(out);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, JSON.stringify(rows, null, 2));
+      process.stderr.write(`\nWrote ${path}\n`);
     }
     return;
   }
@@ -68,7 +85,7 @@ async function main(): Promise<void> {
     process.stdout.write(`${JSON.stringify({ local: local.answer, live: text, embedding: agent.embedding }, null, 2)}\n`);
     return;
   }
-  process.stderr.write('Usage: cli.ts eval [--check] [--llm] [--embedding minilm|hash|openai] [--out file] | loadtest [--duration ms] [--concurrency n] | live [--question text]\n');
+  process.stderr.write('Usage: cli.ts eval [--check] [--llm] [--set main|holdout] [--embedding minilm|hash|openai] [--out file] | ablate [--out file] | loadtest [--duration ms] [--concurrency n] | live [--question text]\n');
   process.exitCode = 1;
 }
 
@@ -85,6 +102,12 @@ function embeddingFlag(args: string[]): EmbeddingBackendName | undefined {
   const raw = flagValue(args, '--embedding');
   if (!raw) return undefined;
   return resolveEmbeddingBackend({ EMBEDDING_BACKEND: raw });
+}
+
+function caseSetFlag(args: string[]): CaseSet {
+  const raw = flagValue(args, '--set') ?? 'main';
+  if (raw === 'main' || raw === 'holdout') return raw;
+  throw new Error(`UNKNOWN_CASE_SET:${raw}`);
 }
 
 function flagValue(args: string[], flag: string): string | undefined {

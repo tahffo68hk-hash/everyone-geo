@@ -1,5 +1,6 @@
 {
-  "generatedAt": "2026-12-08T14:53:11.087Z",
+  "generatedAt": "2026-12-11T17:28:57.115Z",
+  "caseSet": "main",
   "providerMode": "extractive",
   "synthesis": "extractive",
   "embedding": {
@@ -8,22 +9,22 @@
     "dims": 384
   },
   "networkCalls": 0,
-  "indexInitMs": 343.2,
+  "indexInitMs": 456.8,
   "corpusDocs": 22,
   "cases": 43,
-  "passed": 38,
-  "accuracy": 0.8837,
+  "passed": 39,
+  "accuracy": 0.907,
   "retrieval": {
     "judgedCases": 39,
     "meanRecall": 0.9487,
-    "meanPrecision": 0.7041
+    "meanPrecision": 0.7169
   },
   "toolCallRate": 1,
   "latencyMs": {
-    "mean": 2.563,
-    "p50": 1.669,
-    "p95": 6.686,
-    "max": 9.373
+    "mean": 4.098,
+    "p50": 1.997,
+    "p95": 10.872,
+    "max": 23.034
   },
   "byCategory": {
     "fact": {
@@ -58,9 +59,13 @@
     },
     "hard": {
       "cases": 5,
-      "passed": 0,
-      "accuracy": 0
+      "passed": 1,
+      "accuracy": 0.2
     }
+  },
+  "failureStages": {
+    "retrieval": 2,
+    "reader": 2
   },
   "failures": [
     {
@@ -73,9 +78,10 @@
         "missing: 62 percent"
       ],
       "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. Extractive synthesis does not paraphrase, so unseen wording abstains.",
+      "missStage": "retrieval",
       "recall": 0,
       "precision": 0,
-      "latencyMs": 1.354,
+      "latencyMs": 3.163,
       "expected": {
         "behavior": "answer",
         "mustInclude": [
@@ -87,6 +93,7 @@
       },
       "actual": {
         "behavior": "abstain",
+        "reader": "abstain",
         "answer": "I don't have evidence in the knowledge base for that.",
         "citations": [],
         "retrievedDocIds": [
@@ -106,9 +113,10 @@
         "missing: 41 percent"
       ],
       "analysis": "A retrieved sentence was returned, but it does not contain the gold span.",
+      "missStage": "retrieval",
       "recall": 0,
       "precision": 0,
-      "latencyMs": 1.472,
+      "latencyMs": 1.839,
       "expected": {
         "behavior": "answer",
         "mustInclude": [
@@ -120,47 +128,13 @@
       },
       "actual": {
         "behavior": "answer",
+        "reader": "lexical",
         "answer": "The monitored brand name is Lumenote.",
         "citations": [
           "lumenote-overview"
         ],
         "retrievedDocIds": [
           "lumenote-overview"
-        ],
-        "tools": [
-          "search_knowledge"
-        ]
-      }
-    },
-    {
-      "id": "hard-perception",
-      "category": "hard",
-      "question": "Is the export story hurting perception?",
-      "ok": false,
-      "reasons": [
-        "behavior: expected answer, got abstain",
-        "missing: 4 negative mentions"
-      ],
-      "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. Extractive synthesis does not paraphrase, so unseen wording abstains.",
-      "recall": 1,
-      "precision": 0.5,
-      "latencyMs": 1.31,
-      "expected": {
-        "behavior": "answer",
-        "mustInclude": [
-          "4 negative mentions"
-        ],
-        "relevantDocIds": [
-          "lumenote-sentiment"
-        ]
-      },
-      "actual": {
-        "behavior": "abstain",
-        "answer": "I don't have evidence in the knowledge base for that.",
-        "citations": [],
-        "retrievedDocIds": [
-          "lumenote-export",
-          "lumenote-sentiment"
         ],
         "tools": [
           "search_knowledge"
@@ -177,9 +151,10 @@
         "missing: 62%"
       ],
       "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. Extractive synthesis does not paraphrase, so unseen wording abstains.",
+      "missStage": "reader",
       "recall": 1,
       "precision": 0.25,
-      "latencyMs": 3.587,
+      "latencyMs": 6.199,
       "expected": {
         "behavior": "answer",
         "mustInclude": [
@@ -191,6 +166,7 @@
       },
       "actual": {
         "behavior": "abstain",
+        "reader": "abstain",
         "answer": "I don't have evidence in the knowledge base for that.",
         "citations": [],
         "retrievedDocIds": [
@@ -215,9 +191,10 @@
         "missing: 13 percentage points"
       ],
       "analysis": "Retrieval ran, then no sentence cleared the overlap threshold. Extractive synthesis does not paraphrase, so unseen wording abstains.",
+      "missStage": "reader",
       "recall": 1,
       "precision": 0.25,
-      "latencyMs": 6.284,
+      "latencyMs": 10.872,
       "expected": {
         "behavior": "answer",
         "mustInclude": [
@@ -229,11 +206,12 @@
       },
       "actual": {
         "behavior": "abstain",
+        "reader": "abstain",
         "answer": "I don't have evidence in the knowledge base for that.",
         "citations": [],
         "retrievedDocIds": [
-          "northstar-visibility",
           "lumenote-sov",
+          "northstar-visibility",
           "workflow",
           "northstar-overview"
         ],

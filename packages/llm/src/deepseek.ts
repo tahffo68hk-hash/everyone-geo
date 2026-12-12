@@ -6,6 +6,7 @@ import {
   ProviderTimeoutError,
 } from './errors';
 import { readRealProviderEnv } from './config';
+import { storableText } from './text';
 import type { LLMProvider, ProviderRequest, ProviderResponse, ProviderUsage } from './types';
 
 /**
@@ -201,5 +202,5 @@ function mapCompletion(raw: unknown): {
     usage: usageRaw !== null && typeof usageRaw === 'object' && !Array.isArray(usageRaw) ? usageRaw : undefined,
   };
   for (const key of Object.keys(sanitized)) if (sanitized[key] === undefined) delete sanitized[key];
-  return { model, content, finishReason, requestId, usage, payload: sanitized };
+  return { model, content: storableText(content), finishReason, requestId, usage, payload: sanitized };
 }

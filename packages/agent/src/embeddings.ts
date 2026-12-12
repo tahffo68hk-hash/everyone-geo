@@ -80,7 +80,13 @@ async function minilmEmbedder(): Promise<Embedder> {
 async function loadMinilm(): Promise<Embedder> {
   const cacheDir = minilmCacheDir();
   mkdirSync(cacheDir, { recursive: true });
-  let imported: { pipeline: (task: string, model: string, options: { dtype: 'q8' }) => Promise<FeatureExtractor>; env: { cacheDir: string } };
+  let imported: {
+    pipeline: (task: string, model: string, options: {
+      dtype: 'q8';
+      session_options: { intraOpNumThreads: number; interOpNumThreads: number };
+    }) => Promise<FeatureExtractor>;
+    env: { cacheDir: string };
+  };
   try {
     imported = await import('@huggingface/transformers') as typeof imported;
   } catch (error) {
@@ -90,18 +96,25 @@ async function loadMinilm(): Promise<Embedder> {
   imported.env.cacheDir = cacheDir;
   let extractor: FeatureExtractor;
   try {
-    extractor = await imported.pipeline('feature-extraction', MINILM_MODEL, { dtype: 'q8' });
+    // The int8 model quantizes activations at run time. Multi-threaded kernels and padded batches
+    // both made vectors differ between runs, which flipped eval cases near a cutoff.
+    extractor = await imported.pipeline('feature-extraction', MINILM_MODEL, {
+      dtype: 'q8',
+      session_options: { intraOpNumThreads: 1, interOpNumThreads: 1 },
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'model load failed';
     throw new Error(`MINILM_UNAVAILABLE: ${message}`);
   }
   let dims = 0;
   async function embedMany(texts: string[]): Promise<Float64Array[]> {
-    if (!texts.length) return [];
-    const output = await extractor(texts.length === 1 ? texts[0] : texts, { pooling: 'mean', normalize: true });
-    const vectors = splitVectors(output, texts.length);
-    if (!dims) dims = vectors[0]?.length ?? 0;
-    if (vectors.some(vector => vector.length !== dims)) throw new Error('MINILM_DIM_MISMATCH');
+    const vectors: Float64Array[] = [];
+    for (const text of texts) {
+      const [vector] = splitVectors(await extractor(text, { pooling: 'mean', normalize: true }), 1);
+      if (!dims) dims = vector.length;
+      if (vector.length !== dims) throw new Error('MINILM_DIM_MISMATCH');
+      vectors.push(vector);
+    }
     return vectors;
   }
   const probe = await embedMany(['lumenote']);

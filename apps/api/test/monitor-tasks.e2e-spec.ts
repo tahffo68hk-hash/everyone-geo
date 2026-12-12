@@ -213,6 +213,68 @@ describe("MonitorTasks (M3 e2e)", () => {
     expect(texts).not.toContain(`RT3 archived ${suffix}`);
   });
 
+  describe("Idempotency-Key", () => {
+    const payloadA = () => ({ projectId: ids.projectA, queryIds: ids.queries.slice(0, 2), engineIds: ids.engines.slice(0, 1) });
+    const payloadB = () => ({ projectId: ids.projectA, queryIds: ids.queries.slice(2, 4), engineIds: ids.engines.slice(0, 1) });
+    const tasksWithKey = (key: string) => prisma.monitorTask.findMany({
+      where: { projectId: ids.projectA, metadata: { path: ["idempotencyKey"], equals: key } },
+      select: { id: true, _count: { select: { runs: true } } },
+    });
+    const login = async () => {
+      const agent = request.agent(http);
+      await agent.post("/auth/login").send({ email: emailA, password }).expect(200);
+      return agent;
+    };
+
+    it("顺序重试：同 key 同 payload 回放原任务；同 key 不同 payload → 409；非法 key → 400", async () => {
+      const agent = await login();
+      const key = `seq-${suffix}-${randomUUID()}`;
+      const first = await agent.post("/monitor-tasks").set("Idempotency-Key", key).send(payloadA()).expect(202);
+      expect(first.body.idempotencyReplay).toBe(false);
+      const reordered = { ...payloadA(), queryIds: [...payloadA().queryIds].reverse() };
+      const again = await agent.post("/monitor-tasks").set("Idempotency-Key", key).send(reordered).expect(202);
+      expect(again.body.id).toBe(first.body.id);
+      expect(again.body.idempotencyReplay).toBe(true);
+      await agent.post("/monitor-tasks").set("Idempotency-Key", key).send(payloadB()).expect(409);
+      await agent.post("/monitor-tasks").set("Idempotency-Key", "bad key!").send(payloadA()).expect(400);
+      expect(await tasksWithKey(key)).toHaveLength(1);
+    });
+
+    it("并发：同 key 同 payload 一次发 10 个，重复 5 轮 → 每轮只落 1 个任务，全部返回同一 id", async () => {
+      const agent = await login();
+      for (let round = 0; round < 5; round++) {
+        const key = `burst-${suffix}-${round}-${randomUUID()}`;
+        const responses = await Promise.all(Array.from({ length: 10 }, () =>
+          agent.post("/monitor-tasks").set("Idempotency-Key", key).send(payloadA())));
+        expect(responses.map(res => res.status)).toEqual(Array(10).fill(202));
+        const taskIds = new Set(responses.map(res => res.body.id as string));
+        expect(taskIds.size).toBe(1);
+        expect(responses.filter(res => res.body.idempotencyReplay === false)).toHaveLength(1);
+        const rows = await tasksWithKey(key);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]._count.runs).toBe(2);
+      }
+    });
+
+    it("并发：同 key 不同 payload 混发 → 只落 1 个任务，其余同 payload 回放、异 payload 409", async () => {
+      const agent = await login();
+      const key = `mixed-${suffix}-${randomUUID()}`;
+      const bodies = Array.from({ length: 10 }, (_, i) => (i % 2 === 0 ? payloadA() : payloadB()));
+      const responses = await Promise.all(bodies.map(body =>
+        agent.post("/monitor-tasks").set("Idempotency-Key", key).send(body)));
+      const rows = await tasksWithKey(key);
+      expect(rows).toHaveLength(1);
+      const winner = responses.find(res => res.status === 202 && res.body.idempotencyReplay === false);
+      expect(winner).toBeDefined();
+      const winnerIsA = winner!.body.runs.every((run: { queryId: string }) => payloadA().queryIds.includes(run.queryId));
+      responses.forEach((res, i) => {
+        const sameAsWinner = (i % 2 === 0) === winnerIsA;
+        expect(res.status).toBe(sameAsWinner ? 202 : 409);
+        if (sameAsWinner) expect(res.body.id).toBe(rows[0].id);
+      });
+    });
+  });
+
   it("R2 Red-Team #3：create 仅接受 enabled && !archived 的 Query（disabled 被拒）", async () => {
     const agent = request.agent(http);
     await agent.post("/auth/login").send({ email: emailA, password }).expect(200);

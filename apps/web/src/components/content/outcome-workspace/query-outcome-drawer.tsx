@@ -33,7 +33,10 @@ export function QueryOutcomeDrawer({ row, onClose }: QueryOutcomeDrawerProps) {
   const outcome = row.outcome;
   const attribution = row.attribution;
   const attrInfo = formatAttributionStatus(attribution?.status);
-  const baseInfo = formatBaselineStatus(row.baselineStatus || outcome?.baselineCompatibility);
+  const isSynthetic = outcome?.comparisonStatus === "SYNTHETIC_EVIDENCE";
+  const baseInfo = formatBaselineStatus(
+    isSynthetic ? "SYNTHETIC_EVIDENCE" : row.baselineStatus || outcome?.baselineCompatibility,
+  );
   const changeInfo = formatObservedChangeType(attribution?.observedChangeType);
 
   const beforeSnap = (outcome?.beforeSnapshot as Record<string, any>) ?? {};
@@ -168,7 +171,11 @@ export function QueryOutcomeDrawer({ row, onClose }: QueryOutcomeDrawerProps) {
           <section className="space-y-3">
             <h3 className="text-sm font-bold text-slate-900">Before（发布前）/ After（发布后）评测快照</h3>
 
-            {!isComparable && (
+            {isSynthetic ? (
+              <div className="rounded-lg border border-violet-200 bg-violet-50 p-3 text-xs text-violet-800 leading-relaxed">
+                <strong>模拟证据：</strong>基线或复测为模拟数据（mock）。模拟复测总会提及品牌并引用该资产，前后变化是构造出来的，不代表真实 AI 回答，已隐藏差值且不计入改进或归因。
+              </div>
+            ) : !isComparable && (
               <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 leading-relaxed">
                 <strong>提示：</strong>由于前后评测关键测试参数存在差异或缺少基线，直接差值比对已隐藏，请分别参考前后原始评测记录。
               </div>

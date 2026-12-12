@@ -4,7 +4,8 @@ import { BrandAgent, openSession } from '../src/agent';
 import { cosine, embed } from '../src/text';
 import { createEmbedder, resolveEmbeddingBackend } from '../src/embeddings';
 import { KnowledgeIndex } from '../src/index-store';
-import { EVAL_CASES } from '../src/eval/dataset';
+import { FUSION_VARIANTS, runFusionAblation } from '../src/eval/ablate';
+import { EVAL_CASES, HOLDOUT_CASES } from '../src/eval/dataset';
 import { assertEvalFloors, runEval } from '../src/eval/run';
 import { runLoadTest } from '../src/loadtest';
 import { buildChatRequest, completeChat, resolveSynthesizerMode } from '../src/synthesizer';
@@ -22,6 +23,19 @@ test('hashing-trick embeddings are deterministic and are not the default backend
 test('dataset size stays in the interview range', () => {
   assert.ok(EVAL_CASES.length >= 30 && EVAL_CASES.length <= 50, `size ${EVAL_CASES.length}`);
   assert.equal(new Set(EVAL_CASES.map(row => row.id)).size, EVAL_CASES.length);
+  const mainQuestions = new Set(EVAL_CASES.map(row => row.question));
+  assert.ok(HOLDOUT_CASES.every(row => !mainQuestions.has(row.question)));
+  assert.equal(new Set([...EVAL_CASES, ...HOLDOUT_CASES].map(row => row.id)).size, EVAL_CASES.length + HOLDOUT_CASES.length);
+});
+
+test('a brand name alone is not evidence for an answer', async () => {
+  const agent = BrandAgent.hash();
+  const founder = await agent.answer('Who founded Northstar Notes?');
+  assert.equal(founder.behavior, 'abstain', founder.answer);
+  assert.equal(founder.reader, 'abstain');
+  const competitor = await agent.answer('Who is the tracked competitor of Lumenote?');
+  assert.equal(competitor.behavior, 'answer');
+  assert.match(competitor.answer, /Northstar Notes/);
 });
 
 test('search, memory, gap tool, and abstain on the hashing-trick index', async () => {
@@ -68,6 +82,8 @@ test('hashing-trick eval keeps the lexical baseline, including hard misses', asy
   assert.equal(report.embedding.backend, 'hash');
   assert.equal(report.networkCalls, 0);
   assert.ok(report.failures.length >= 4);
+  assert.ok(report.results.every(row => row.actual.reader !== 'semantic'));
+  assert.equal(report.failureStages.retrieval + report.failureStages.reader, report.failures.length);
 });
 
 test('default eval uses local MiniLM and stays extractive', async () => {
@@ -86,11 +102,60 @@ test('default eval uses local MiniLM and stays extractive', async () => {
   assert.equal(report.synthesis, 'extractive');
   assert.equal(report.networkCalls, 0);
   assert.equal(report.byCategory.fact.accuracy, 1);
+  const perception = report.results.find(row => row.id === 'hard-perception');
+  assert.equal(perception?.ok, true);
+  assert.equal(perception?.actual.reader, 'semantic');
+  const stages = Object.fromEntries(report.failures.map(row => [row.id, row.missStage]));
+  assert.equal(stages['hard-trailing'], 'retrieval');
+  assert.equal(stages['hard-dominant'], 'retrieval');
+  assert.equal(stages['hard-zh-paraphrase'], 'reader');
+  assert.equal(stages['hard-mindshare'], 'reader');
   const index = await KnowledgeIndex.create({ backend: 'minilm' });
   const semantic = await index.search('这家笔记厂商口碑怎么样？', 1);
   assert.equal(semantic[0]?.doc.id, 'lumenote-visibility-zh');
   const lexical = await KnowledgeIndex.hash().search('这家笔记厂商口碑怎么样？', 1);
   assert.notEqual(lexical[0]?.doc.id, 'lumenote-visibility-zh');
+});
+
+test('MiniLM index vectors are identical across builds', async () => {
+  const question = 'What stages does a GeoLens monitor move through?';
+  const runs = [];
+  for (let i = 0; i < 3; i++) {
+    const index = await KnowledgeIndex.create({ backend: 'minilm' });
+    runs.push((await index.search(question, 22)).map(hit => `${hit.doc.id}:${hit.score}`).join('|'));
+  }
+  assert.equal(new Set(runs).size, 1);
+});
+
+test('fusion option keeps the default linear score and bounds RRF to [0, 1]', async () => {
+  const question = 'What was Lumenote share of voice?';
+  const linear = await KnowledgeIndex.create({ backend: 'minilm' });
+  const hits = await linear.search(question, 22);
+  const maxBm25 = Math.max(...hits.map(hit => hit.bm25));
+  for (const hit of hits) assert.ok(Math.abs(hit.score - (0.5 * hit.cosine + 0.5 * hit.bm25 / maxBm25)) < 1e-12);
+  const rrf = await KnowledgeIndex.create({ backend: 'minilm', fusion: { kind: 'rrf', k: 60 } });
+  const fused = await rrf.search(question, 22);
+  assert.ok(fused.every(hit => hit.score > 0 && hit.score <= 1));
+  assert.equal(fused[0].doc.id, 'lumenote-sov');
+});
+
+test('fusion ablation runs the full eval per variant and its default row matches the default eval', async () => {
+  const now = new Date('2026-12-08T00:00:00.000Z');
+  const rows = await runFusionAblation(now);
+  assert.equal(rows.length, FUSION_VARIANTS.length * 2);
+  const defaultMain = rows.find(row => row.variant.includes('(default)') && row.caseSet === 'main');
+  const report = await runEval({ now });
+  assert.equal(defaultMain?.passed, report.passed);
+  assert.deepEqual(defaultMain?.failures, report.failures.map(row => row.id));
+});
+
+test('held-out set is report-only and keeps its misses visible', async () => {
+  const report = await runEval({ caseSet: 'holdout', now: new Date('2026-12-08T00:00:00.000Z') });
+  assert.equal(report.caseSet, 'holdout');
+  assert.equal(report.cases, HOLDOUT_CASES.length);
+  assert.equal(report.networkCalls, 0);
+  assert.ok(report.failures.length > 0);
+  assert.ok(report.failures.every(row => row.missStage === 'retrieval' || row.missStage === 'reader'));
 });
 
 test('openai embeddings stay off unless the real-provider flag is set', async () => {

@@ -21,6 +21,23 @@ import {
 
 export const DEFAULT_ATTRIBUTION_VERSION = "m10d-attribution-v1";
 import { DEFAULT_OUTCOME_VERSION } from "../outcome-comparison/outcome-comparison.service";
+import { SYNTHETIC_EVIDENCE, isSyntheticOutcome } from "../outcome-comparison/synthetic-evidence";
+
+/**
+ * Verdict as it may be counted. Attributions stored before SYNTHETIC_EVIDENCE existed can still say
+ * LIKELY_RELATED for a mock outcome; those count as insufficient evidence with no observed change.
+ */
+function countableAttribution<T extends { outcomeComparisonId: string; status: string; observedChangeType: string; signalsSnapshot: unknown }>(
+  attr: T,
+  syntheticOutcomeIds: Set<string>,
+): T {
+  if (!syntheticOutcomeIds.has(attr.outcomeComparisonId)) return attr;
+  return { ...attr, status: "INSUFFICIENT_EVIDENCE", observedChangeType: "NO_CHANGE", signalsSnapshot: {} };
+}
+
+function hasSyntheticReason(attr: { reasons: unknown }): boolean {
+  return Array.isArray(attr.reasons) && attr.reasons.includes(SYNTHETIC_EVIDENCE);
+}
 
 /**
  * 规范化 URL：小写协议与域名、移除常见跟踪参数、去除多余结尾斜杠
@@ -341,6 +358,16 @@ export class OutcomeAttributionService {
       };
     }
 
+    // 1b. 模拟证据：前后变化是生成出来的，不是观测到的
+    if (isSyntheticOutcome(outcome)) {
+      reasons.push(SYNTHETIC_EVIDENCE);
+      return {
+        status: "INSUFFICIENT_EVIDENCE",
+        reasons,
+        explanation: "基线或重测证据为模拟数据（mock），前后变化由模拟生成，不代表真实 AI 回答的变化，不能用于归因，判定为“证据不足”。",
+      };
+    }
+
     // 2. 落地资产未核验优先判定为证据不足
     if (!signals.assetVerification.verified) {
       reasons.push("UNVERIFIED_ASSET");
@@ -493,7 +520,8 @@ export class OutcomeAttributionService {
         },
       },
     });
-    if (existing) {
+    const synthetic = isSyntheticOutcome(outcome);
+    if (existing && !(synthetic && !hasSyntheticReason(existing))) {
       return existing;
     }
 
@@ -555,7 +583,7 @@ export class OutcomeAttributionService {
       list: confounderList,
     };
 
-    const observedChange = this.determineObservedChange(outcome.comparisonStatus, deltaSnapshot);
+    const observedChange = this.determineObservedChange(synthetic ? SYNTHETIC_EVIDENCE : outcome.comparisonStatus, deltaSnapshot);
 
     const signalsSnapshot: SignalsSnapshot = {
       baselineCompatibility: outcome.baselineCompatibility,
@@ -574,6 +602,19 @@ export class OutcomeAttributionService {
       signalsSnapshot,
       confoundersSnapshot,
     );
+
+    const verdict = {
+      attributionVersion: version,
+      status,
+      observedChangeType: observedChange.type,
+      signalsSnapshot: signalsSnapshot as any,
+      confoundersSnapshot: confoundersSnapshot as any,
+      reasons: reasons as any,
+      explanation,
+    };
+    if (existing) {
+      return this.db.client.outcomeAttribution.update({ where: { id: existing.id }, data: verdict });
+    }
 
     const record = await this.db.client.outcomeAttribution.create({
       data: {
@@ -690,8 +731,10 @@ export class OutcomeAttributionService {
     let positiveObservedChangeCount = 0;
     let negativeObservedChangeCount = 0;
     let directAssetCitationCount = 0;
+    const syntheticOutcomeIds = new Set(retestRun.outcomes.filter((o) => isSyntheticOutcome(o)).map((o) => o.id));
 
-    for (const attr of attributions) {
+    for (const stored of attributions) {
+      const attr = countableAttribution(stored, syntheticOutcomeIds);
       if (attr.status === "LIKELY_RELATED") likelyRelatedCount++;
       else if (attr.status === "INSUFFICIENT_EVIDENCE") insufficientEvidenceCount++;
       else if (attr.status === "CONFOUNDED") confoundedCount++;
@@ -762,15 +805,19 @@ export class OutcomeAttributionService {
       let noObservedChangeCount = 0;
 
       if (latestRetest) {
+        const syntheticOutcomeIds = new Set(
+          latestRetest.outcomes.filter((o) => isSyntheticOutcome(o)).map((o) => o.id),
+        );
         for (const outcome of latestRetest.outcomes) {
           if (
-            outcome.comparisonStatus === "COMPARABLE" ||
-            outcome.comparisonStatus === "COMPARABLE_WITH_WARNING"
+            !syntheticOutcomeIds.has(outcome.id) &&
+            (outcome.comparisonStatus === "COMPARABLE" || outcome.comparisonStatus === "COMPARABLE_WITH_WARNING")
           ) {
             comparableQueryCount++;
           }
         }
-        for (const attr of latestRetest.outcomeAttributions) {
+        for (const stored of latestRetest.outcomeAttributions) {
+          const attr = countableAttribution(stored, syntheticOutcomeIds);
           if (
             attr.observedChangeType === "POSITIVE" ||
             attr.observedChangeType === "NEGATIVE" ||
@@ -1014,7 +1061,14 @@ export class OutcomeAttributionService {
     let positionImproved = 0;
     let positionWorsened = 0;
 
+    let syntheticItems = 0;
+    const syntheticOutcomeIds = new Set<string>();
     for (const o of outcomes) {
+      if (isSyntheticOutcome(o)) {
+        syntheticItems++;
+        syntheticOutcomeIds.add(o.id);
+        continue;
+      }
       if (o.comparisonStatus === "COMPARABLE") comparableItems++;
       else if (o.comparisonStatus === "COMPARABLE_WITH_WARNING") warningItems++;
       else if (o.comparisonStatus === "INCOMPATIBLE") incompatibleItems++;
@@ -1049,7 +1103,8 @@ export class OutcomeAttributionService {
     let neutralObservedChangeCount = 0;
     let directAssetCitationCount = 0;
 
-    for (const a of attributions) {
+    for (const stored of attributions) {
+      const a = countableAttribution(stored, syntheticOutcomeIds);
       if (a.status === "LIKELY_RELATED") likelyRelatedCount++;
       else if (a.status === "INSUFFICIENT_EVIDENCE") insufficientEvidenceCount++;
       else if (a.status === "CONFOUNDED") confoundedCount++;
@@ -1124,6 +1179,7 @@ export class OutcomeAttributionService {
           incompatibleItems,
           missingBaselineItems,
           missingRetestItems,
+          syntheticItems,
         },
         observedChangesSummary: {
           mentionAbsentToPresent,

@@ -218,7 +218,8 @@ test("PARTIAL 聚合：混合成功+失败 → MonitorTask PARTIAL", async () =>
     { queryId: fixture.queryIds[0], engineId: fixture.engineSuccessId },
     { queryId: fixture.queryIds[1], engineId: fixture.engineFailureId },
   ]);
-  const [okRun, failRun] = task.runs;
+  const okRun = task.runs.find((run) => run.engineId === fixture.engineSuccessId)!;
+  const failRun = task.runs.find((run) => run.engineId === fixture.engineFailureId)!;
   // ok run → SUCCEEDED
   await dispatchPendingRuns(prisma, queue);
   const claimedOk = await claimRun(prisma, okRun.id, MAX_RUN_ATTEMPTS);

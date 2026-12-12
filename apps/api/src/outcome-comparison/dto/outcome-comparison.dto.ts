@@ -69,6 +69,8 @@ export interface ObservedOutcomeSummary {
   incompatibleItems: number;
   missingBaselineItems: number;
   missingRetestItems: number;
+  /** Outcomes resting on mock evidence: shown, but never counted as comparable or as a change. */
+  syntheticItems: number;
 
   mentionAbsentToPresent: number;
   mentionPresentToAbsent: number;

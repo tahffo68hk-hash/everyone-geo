@@ -1,5 +1,5 @@
 import Link from "next/link";
-import type { ReactNode } from "react";
+import React, { type ReactNode } from "react";
 import { formatStatus } from "@/lib/labels";
 
 export function PageHeader({
@@ -152,12 +152,8 @@ export function MetricCard({
       <strong>{value}</strong>
       <div className="metric-note">
         {trend && (
-          <span
-            className={`metric-trend-pill ${
-              trend.direction === "down" ? "metric-trend-down" : "metric-trend-up"
-            }`}
-          >
-            {trend.direction === "down" ? "↓" : "↑"} {trend.value}
+          <span className={`metric-trend-pill metric-trend-${trend.direction ?? "neutral"}`}>
+            {trend.direction === "down" ? "↓ " : trend.direction === "up" ? "↑ " : ""}{trend.value}
           </span>
         )}
         <span>{note ?? (href ? "查看明细 →" : "")}</span>

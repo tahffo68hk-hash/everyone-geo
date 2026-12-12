@@ -3,7 +3,7 @@ import { BrandAgent, openSession, type AgentResult } from '../agent';
 import { type EmbeddingBackendName, type EmbeddingInfo, resolveEmbeddingBackend } from '../embeddings';
 import { KnowledgeIndex } from '../index-store';
 import { completeChat } from '../synthesizer';
-import { EVAL_CASES, type EvalCase, type EvalCategory } from './dataset';
+import { EVAL_CASES, HOLDOUT_CASES, type EvalCase, type EvalCategory } from './dataset';
 import { mean, percentile, round } from './metrics';
 
 export const EVAL_FLOORS = {
@@ -13,6 +13,14 @@ export const EVAL_FLOORS = {
   minFailures: 1,
 } as const;
 
+export type CaseSet = 'main' | 'holdout';
+
+/**
+ * Where a failed case was lost. `retrieval`: a gold document was not among the kept documents.
+ * `reader`: every gold document was kept (or none was expected) and the answer step still missed.
+ */
+export type MissStage = 'retrieval' | 'reader';
+
 export type CaseResult = {
   id: string;
   category: EvalCategory;
@@ -20,12 +28,14 @@ export type CaseResult = {
   ok: boolean;
   reasons: string[];
   analysis: string;
+  missStage: MissStage | null;
   recall: number | null;
   precision: number | null;
   latencyMs: number;
   expected: EvalCase['expect'];
   actual: {
     behavior: AgentResult['behavior'];
+    reader: AgentResult['reader'];
     answer: string;
     citations: string[];
     retrievedDocIds: string[];
@@ -39,6 +49,7 @@ export type SynthesisMode = 'extractive' | 'openai-compatible';
 
 export type EvalReport = {
   generatedAt: string;
+  caseSet: CaseSet;
   /** `extractive` did not call a chat model. `openai-compatible` graded the model text. */
   providerMode: SynthesisMode;
   synthesis: SynthesisMode;
@@ -58,6 +69,7 @@ export type EvalReport = {
   toolCallRate: number;
   latencyMs: { mean: number; p50: number; p95: number; max: number };
   byCategory: Record<EvalCategory, CategoryScore>;
+  failureStages: Record<MissStage, number>;
   failures: CaseResult[];
   results: CaseResult[];
 };
@@ -76,6 +88,11 @@ export function explainFailure(reasons: string[], behavior: AgentResult['behavio
     return 'The agent answered where the gold label says to abstain, or the reverse.';
   }
   return 'The answer did not match the gold behavior.';
+}
+
+export function missStage(evalCase: EvalCase, retrievedDocIds: string[]): MissStage {
+  const kept = new Set(retrievedDocIds);
+  return evalCase.expect.relevantDocIds.every(id => kept.has(id)) ? 'reader' : 'retrieval';
 }
 
 export function gradeCase(evalCase: EvalCase, actual: AgentResult): { ok: boolean; reasons: string[]; recall: number | null; precision: number | null } {
@@ -107,7 +124,10 @@ export async function runEval(options: {
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
   allowNetwork?: boolean;
+  caseSet?: CaseSet;
 } = {}): Promise<EvalReport> {
+  const caseSet = options.caseSet ?? 'main';
+  const cases = caseSet === 'holdout' ? HOLDOUT_CASES : EVAL_CASES;
   const env = options.env ?? process.env;
   const synthesis = options.synthesis ?? 'extractive';
   const initStarted = performance.now();
@@ -119,7 +139,7 @@ export async function runEval(options: {
   const indexInitMs = performance.now() - initStarted;
   let networkCalls = 0;
   const results: CaseResult[] = [];
-  for (const evalCase of EVAL_CASES) {
+  for (const evalCase of cases) {
     const started = performance.now();
     const session = openSession(agent);
     for (const turn of evalCase.setup ?? []) await session.ask(turn);
@@ -148,12 +168,14 @@ export async function runEval(options: {
       ok: graded.ok,
       reasons: graded.reasons,
       analysis: graded.ok ? '' : explainFailure(graded.reasons, actual.behavior),
+      missStage: graded.ok ? null : missStage(evalCase, actual.retrievedDocIds),
       recall: graded.recall,
       precision: graded.precision,
       latencyMs: round(latencyMs, 3),
       expected: evalCase.expect,
       actual: {
         behavior: actual.behavior,
+        reader: actual.reader,
         answer: actual.answer,
         citations: actual.citations,
         retrievedDocIds: actual.retrievedDocIds,
@@ -161,7 +183,7 @@ export async function runEval(options: {
       },
     });
   }
-  return buildReport(results, agent, options.now ?? new Date(), { synthesis, networkCalls, indexInitMs });
+  return buildReport(results, agent, options.now ?? new Date(), { caseSet, synthesis, networkCalls, indexInitMs });
 }
 
 function passagesFor(agent: BrandAgent, actual: AgentResult): { id: string; text: string }[] {
@@ -185,7 +207,7 @@ function buildReport(
   results: CaseResult[],
   agent: BrandAgent,
   now: Date,
-  meta: { synthesis: SynthesisMode; networkCalls: number; indexInitMs: number },
+  meta: { caseSet: CaseSet; synthesis: SynthesisMode; networkCalls: number; indexInitMs: number },
 ): EvalReport {
   const passed = results.filter(row => row.ok).length;
   const judged = results.filter(row => row.recall !== null);
@@ -202,8 +224,10 @@ function buildReport(
     };
   }
   const withTools = results.filter(row => row.actual.tools.length > 0).length;
+  const failures = results.filter(row => !row.ok);
   return {
     generatedAt: now.toISOString(),
+    caseSet: meta.caseSet,
     providerMode: meta.synthesis,
     synthesis: meta.synthesis,
     embedding: agent.embedding,
@@ -226,7 +250,11 @@ function buildReport(
       max: round(Math.max(...latencies), 3),
     },
     byCategory,
-    failures: results.filter(row => !row.ok),
+    failureStages: {
+      retrieval: failures.filter(row => row.missStage === 'retrieval').length,
+      reader: failures.filter(row => row.missStage === 'reader').length,
+    },
+    failures,
     results,
   };
 }
@@ -254,6 +282,7 @@ export function formatEvalMarkdown(report: EvalReport): string {
     '# Brand visibility agent eval',
     '',
     `Generated: ${report.generatedAt}`,
+    `Case set: ${report.caseSet}`,
     `Provider mode: ${report.providerMode}`,
     `Synthesis: ${report.synthesis} (${report.synthesis === 'extractive' ? 'no chat model was called' : 'answer text came from a chat completion'})`,
     `Embedding: ${report.embedding.backend} (${report.embedding.model}, ${report.embedding.dims} dimensions)`,
@@ -271,6 +300,7 @@ export function formatEvalMarkdown(report: EvalReport): string {
     `| Mean recall | ${report.retrieval.meanRecall} (${report.retrieval.judgedCases} judged cases) |`,
     `| Mean precision | ${report.retrieval.meanPrecision} |`,
     `| Tool-call rate | ${report.toolCallRate} |`,
+    `| Failures lost at retrieval / reader | ${report.failureStages.retrieval} / ${report.failureStages.reader} |`,
     `| Latency mean / p50 / p95 / max (ms) | ${report.latencyMs.mean} / ${report.latencyMs.p50} / ${report.latencyMs.p95} / ${report.latencyMs.max} |`,
     '',
     'Recall and precision use the documents the agent kept (adaptive cutoff, max 8 on compare and percentage-point questions). Abstain cases with an empty gold set are not included in the retrieval means.',
@@ -290,9 +320,10 @@ export function formatEvalMarkdown(report: EvalReport): string {
     for (const failure of report.failures) {
       lines.push(`### ${failure.id}`, '');
       lines.push(`- Question: ${failure.question}`);
+      lines.push(`- Stage: ${failure.missStage}`);
       lines.push(`- Why: ${failure.analysis}`);
       lines.push(`- Reasons: ${failure.reasons.join('; ')}`);
-      lines.push(`- Actual (${failure.actual.behavior}): ${failure.actual.answer}`);
+      lines.push(`- Actual (${failure.actual.behavior}, reader ${failure.actual.reader}): ${failure.actual.answer}`);
       lines.push(`- Retrieved: ${failure.actual.retrievedDocIds.join(', ') || '(none)'}`);
       lines.push(`- Tools: ${failure.actual.tools.join(', ') || '(none)'}`);
       lines.push(`- Latency: ${failure.latencyMs} ms`, '');
@@ -300,6 +331,7 @@ export function formatEvalMarkdown(report: EvalReport): string {
   }
   lines.push('## How to read this', '');
   lines.push('- Accuracy is exact gold-span and behavior match, not a model judge.');
+  lines.push('- Stage `retrieval` means a gold document was not kept. Stage `reader` means every gold document was kept and the answer step still missed.');
   lines.push('- `extractive` copies a retrieved sentence or a tool template. It does not call an LLM, even if ENABLE_REAL_PROVIDERS is set. Opt in with `eval --llm`.');
   lines.push('- Embedding cosine is hybridized with BM25. `minilm` is local ONNX. `hash` is the hashing-trick baseline. `openai` is the only paid embedding backend.');
   lines.push('- `hard` items are paraphrases. Extractive synthesis can still miss them when no retrieved sentence contains the gold span.');

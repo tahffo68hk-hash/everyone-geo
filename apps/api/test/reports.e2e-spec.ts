@@ -56,6 +56,8 @@ describe("Reports M6C e2e", () => {
       locale: "zh-CN", sortOrder: sortOrderSeq.value, sanity: false,
     } });
     sortOrderSeq.value += 1;
+    // A provider failure settles the run without writing Evidence.
+    if (spec.runStatus === "FAILED") return;
     const evidence = await prisma.evidence.create({ data: {
       runId: run.id, queryText: query.text,
       rawPrompt: JSON.stringify({ model: spec.requestedModel ?? spec.model }),
@@ -241,24 +243,28 @@ describe("Reports M6C e2e", () => {
   });
 
   // ---------------- Model Identity（Evidence 落库 / legacy 不伪造 / immutable） ----------------
+  // geo_test is shared across suites and Evidence is immutable (cannot be cleaned up), so identity
+  // assertions must only look at rows this suite created.
+  const ownEvidence = () => ({ run: { query: { projectId: { in: [ids.projectA, ids.projectB] } } } });
+
   it("Model identity：requested≠response 正常落库；mock 常量；legacy 行不伪造", async () => {
     const real = await prisma.evidence.findFirst({
-      where: { provider: "deepseek", requestedModel: { not: null } },
+      where: { ...ownEvidence(), provider: "deepseek", requestedModel: { not: null } },
       select: { requestedModel: true, responseModel: true, model: true },
     });
     expect(real?.requestedModel).toBe("deepseek-chat");
     expect(real?.responseModel).toBe("deepseek-v4-flash");
     expect(real?.requestedModel).not.toBe(real?.responseModel);
-    const mockRow = await prisma.evidence.findFirst({ where: { provider: "mock", requestedModel: { not: null } }, select: { requestedModel: true, responseModel: true } });
+    const mockRow = await prisma.evidence.findFirst({ where: { ...ownEvidence(), provider: "mock", requestedModel: { not: null } }, select: { requestedModel: true, responseModel: true } });
     expect(mockRow?.requestedModel).toBe("geolens-mock");
     expect(mockRow?.responseModel).toBe("geolens-mock");
-    const legacy = await prisma.evidence.findFirst({ where: { requestedModel: null }, select: { requestedModel: true, responseModel: true } });
+    const legacy = await prisma.evidence.findFirst({ where: { ...ownEvidence(), requestedModel: null }, select: { requestedModel: true, responseModel: true } });
     expect(legacy?.requestedModel).toBeNull();
     expect(legacy?.responseModel).toBeNull(); // 历史不伪造（UI 显示「历史记录未保存」）
   });
 
   it("Evidence immutable 不因 M6C 新字段被破坏（UPDATE 被 trigger 拒绝）", async () => {
-    const legacy = await prisma.evidence.findFirst({ where: { requestedModel: null } });
+    const legacy = await prisma.evidence.findFirst({ where: { ...ownEvidence(), requestedModel: null } });
     await expect(prisma.evidence.update({ where: { id: legacy!.id }, data: { responseModel: "hack" } })).rejects.toThrow(/immutable/i);
   });
 
@@ -318,12 +324,40 @@ describe("Reports M6C e2e", () => {
     expect(JSON.stringify(unchanged.metricsSnapshot)).toBe(before);
   });
 
-  it("PARTIAL 报告：partial=true、保留成功/失败分母（失败分母 preserved）", async () => {
+  it("PARTIAL 报告保留失败分母，无证据的失败运行不计入已分析", async () => {
     const { body } = await owner.post(`/benchmark-runs/${ids.runA2}/reports`).send({ analysisVersion: M4 }).expect(201);
     expect(body.completion.partial).toBe(true);
     expect(body.completion.succeededRuns).toBe(1);
     expect(body.completion.failedRuns).toBe(1);
+    expect(body.metricsSnapshot.byQuery).toContainEqual(expect.objectContaining({ status: "FAILED", analyzed: false }));
+    expect(body.metricsSnapshot.overall.analyzedRuns).toBe(1);
     expect(body.completion.analyzedRuns).toBe(1);
+  });
+
+  it("报告列表、详情和公开分享保留相同的已分析运行数", async () => {
+    const { body: report } = await owner.post(`/benchmark-runs/${ids.runA2}/reports`).send({ analysisVersion: M4 }).expect(201);
+    const { body: list } = await owner.get(`/projects/${ids.projectA}/reports`).expect(200);
+    const { body: detail } = await owner.get(`/reports/${report.id}`).expect(200);
+    const { body: link } = await owner.post(`/reports/${report.id}/share`).expect(201);
+    const { body: shared } = await request(app.getHttpServer()).get(`/public/reports/${link.shareToken}`).expect(200);
+
+    const listed = list.find((row: { id: string }) => row.id === report.id);
+    expect([listed, detail, shared].map(row => row.completion.analyzedRuns)).toEqual([1, 1, 1]);
+    expect(listed.completion.plannedRuns).toBe(2);
+  });
+
+  it("报告列表按冻结的指标问题区分同样大小的题集，忽略答案和分析版本", async () => {
+    const create = async (run: string, analysisVersion: string) =>
+      (await owner.post(`/benchmark-runs/${run}/reports`).send({ analysisVersion }).expect(201)).body;
+    const first = await create(ids.runA1, M4);
+    const reanalyzed = await create(ids.runA1, M6B);
+    const other = await create(ids.runA4, M4);
+    expect(first.metricsSnapshot.byQuery).toHaveLength(other.metricsSnapshot.byQuery.length);
+    const { body: list } = await owner.get(`/projects/${ids.projectA}/reports`).expect(200);
+    const fingerprint = (id: string) => list.find((row: { id: string }) => row.id === id).summary.metricQueryFingerprint;
+    expect(fingerprint(first.id)).toMatch(/^[a-f0-9]{64}$/);
+    expect(fingerprint(first.id)).toBe(fingerprint(reanalyzed.id));
+    expect(fingerprint(first.id)).not.toBe(fingerprint(other.id));
   });
 
   it("指定不存在的 analysisVersion → 400", async () => {

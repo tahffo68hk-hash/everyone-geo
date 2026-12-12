@@ -13,7 +13,8 @@ export type BaselineCompatibilityType =
   | "COMPARABLE_WITH_WARNING"
   | "INCOMPATIBLE"
   | "MISSING_BASELINE"
-  | "MISSING_RETEST_EVIDENCE";
+  | "MISSING_RETEST_EVIDENCE"
+  | "SYNTHETIC_EVIDENCE";
 
 export interface VerificationAssetListItem {
   id: string;
@@ -185,6 +186,7 @@ export interface AssetOutcomeWorkspace {
       incompatibleItems: number;
       missingBaselineItems: number;
       missingRetestItems: number;
+      syntheticItems?: number;
     };
     observedChangesSummary: {
       mentionAbsentToPresent: number;
@@ -328,6 +330,12 @@ export function formatBaselineStatus(status?: string): {
         badgeClass: "bg-slate-100 text-slate-600 border-slate-300",
         description: "未检索到资产发布时间前的基准评测证据。",
       };
+    case "SYNTHETIC_EVIDENCE":
+      return {
+        label: "模拟证据（不可比）",
+        badgeClass: "bg-violet-50 text-violet-800 border-violet-300",
+        description: "基线或复测为模拟数据（mock），前后变化由模拟生成，不代表真实 AI 回答的变化，已隐藏差值且不计入改进或归因。",
+      };
     case "MISSING_RETEST_EVIDENCE":
       return {
         label: "缺少复测结果",
@@ -413,6 +421,7 @@ export function formatReasonCode(code: string): string {
   const map: Record<string, string> = {
     MISSING_BASELINE: "缺少发布前的有效基线证据，无法进行前后比较",
     MISSING_RETEST_EVIDENCE: "缺少有效复测证据，无法进行归因评估",
+    SYNTHETIC_EVIDENCE: "基线或复测为模拟数据（mock），前后变化不是真实观测，不能用于归因",
     INCOMPATIBLE_BASELINE: "基线与复测的关键测试条件不兼容，不能直接比较",
     UNVERIFIED_ASSET: "落地资产尚未完成平台或人工核验",
     NO_OBSERVED_CHANGE: "本次复测未观察到明显指标变化",

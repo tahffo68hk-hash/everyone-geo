@@ -11,7 +11,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
     "eval": "node --import tsx src/cli.ts eval",
-    "loadtest": "node --import tsx src/cli.ts loadtest"
+    "loadtest": "node --import tsx src/cli.ts loadtest",
+    "ablate": "node --import tsx src/cli.ts ablate"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.8.1"

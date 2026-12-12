@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import type { Prisma } from "@geo/database";
 import {
-  EVALUATION_VERSION, EXPERIMENT_VERSION, evaluateExperiment, fingerprintQuerySet,
+  EVALUATION_VERSION, EXPERIMENT_VERSION, evaluateExperiment, fingerprintQuerySet, isMetricEligible,
   aggregateMeasurementFacts, factsFromRetrievalModes, measurementGuard,
   type ExperimentEvaluationInput, type ExperimentQueryFact, type ExperimentReportFacts,
   type MeasurementModeFact, type QueryFingerprintRow,
@@ -32,6 +32,15 @@ import { UpdateExperimentStatusDto } from "./dto/update-experiment-status.dto";
 type JsonValue = Prisma.InputJsonValue;
 const logger = new Logger("ExperimentsService");
 type MeasurementVerdictRow = { retrievalMode: string; sourceType: string };
+// Evaluations without this marker in summarySnapshot may have query deltas for brand-check or brand-naming questions.
+const QUERY_SCOPE = "METRIC_ELIGIBLE";
+
+function metricEligibleSnapshot(row: { queryType: string | null; sanity: boolean; contamination: unknown }): boolean {
+  return isMetricEligible({
+    queryType: row.queryType, sanity: row.sanity,
+    contamination: row.contamination as { status?: string } | null,
+  });
+}
 
 @Injectable()
 export class ExperimentsService {
@@ -259,7 +268,11 @@ export class ExperimentsService {
       where: { retestId: retest.id, evaluationVersion: EVALUATION_VERSION },
       orderBy: { createdAt: "desc" },
     });
-    if (existing) return this.presentEvaluation(existing, { withCounts: true, reused: true });
+    if (existing) {
+      return this.presentEvaluation(existing, {
+        withCounts: true, reused: true, staleQueryScope: await this.hasStaleQueryScope(existing),
+      });
+    }
 
     // 以复测 run 的实时状态判定终态（复测完成后 retest.status 同步为 SUCCEEDED/PARTIAL）
     let liveStatus = retest.status;
@@ -361,7 +374,7 @@ export class ExperimentsService {
             inconclusiveReasons: out.compatibility.inconclusiveReasons,
             ...(measurementGuardInfo ? { measurementGuard: measurementGuardInfo } : {}),
           })) as JsonValue,
-          summarySnapshot: JSON.parse(JSON.stringify(out.summary)) as JsonValue,
+          summarySnapshot: JSON.parse(JSON.stringify({ ...out.summary, queryScope: QUERY_SCOPE })) as JsonValue,
           metricSource,
           metricDeltas: {
             create: out.metricDeltas.map(d => ({
@@ -438,7 +451,7 @@ export class ExperimentsService {
       where: { id: ev.id },
       include: { _count: { select: { metricDeltas: true, queryDeltas: true } } },
     });
-    return this.presentEvaluation(counts, { withCounts: true });
+    return this.presentEvaluation(counts, { withCounts: true, staleQueryScope: await this.hasStaleQueryScope(ev) });
   }
 
   async executions(userId: string, experimentId: string) {
@@ -460,7 +473,11 @@ export class ExperimentsService {
       include: { _count: { select: { metricDeltas: true, queryDeltas: true } } },
       orderBy: [{ generatedAt: "desc" }],
     });
-    return { experimentId: exp.id, evaluations: rows.map(r => this.presentEvaluation(r, { withCounts: true })) };
+    const evaluations = [];
+    for (const r of rows) {
+      evaluations.push(this.presentEvaluation(r, { withCounts: true, staleQueryScope: await this.hasStaleQueryScope(r) }));
+    }
+    return { experimentId: exp.id, evaluations };
   }
 
   async metricDeltas(userId: string, evaluationId: string) {
@@ -648,7 +665,7 @@ export class ExperimentsService {
     const rows: ExperimentQueryFact[] = [];
     for (const runRow of run.monitorTask.runs) {
       const bench = byProjectQuery.get(runRow.queryId);
-      if (!bench) continue;
+      if (!bench || !metricEligibleSnapshot(bench)) continue;
       const analysis = runRow.evidence?.analyses?.[0] ?? null;
       rows.push({
         sortOrder: bench.sortOrder,
@@ -724,7 +741,25 @@ export class ExperimentsService {
     };
   }
 
-  private presentEvaluation(ev: any, options: { withCounts?: boolean; reused?: boolean } = {}) {
+  /** Evaluations are immutable, so pre-scope rows are flagged rather than recomputed. */
+  private async hasStaleQueryScope(ev: { id: string; summarySnapshot: unknown; beforeReportId: string; afterReportId: string }): Promise<boolean> {
+    if ((ev.summarySnapshot as { queryScope?: unknown } | null)?.queryScope === QUERY_SCOPE) return false;
+    const reports = await this.db.client.benchmarkReport.findMany({
+      where: { id: { in: [ev.beforeReportId, ev.afterReportId] } }, select: { benchmarkRunId: true },
+    });
+    const snapRows = await this.db.client.benchmarkRunQuery.findMany({
+      where: { benchmarkRunId: { in: reports.map(r => r.benchmarkRunId) } },
+      select: { sortOrder: true, queryType: true, sanity: true, contamination: true },
+    });
+    const excludedOrders = [...new Set(snapRows.filter(r => !metricEligibleSnapshot(r)).map(r => r.sortOrder))];
+    if (excludedOrders.length === 0) return false;
+    const count = await this.db.client.experimentQueryDelta.count({
+      where: { evaluationId: ev.id, sortOrder: { in: excludedOrders } },
+    });
+    return count > 0;
+  }
+
+  private presentEvaluation(ev: any, options: { withCounts?: boolean; reused?: boolean; staleQueryScope?: boolean } = {}) {
     const compat = (ev.compatibility ?? {}) as Record<string, unknown>;
     return {
       id: ev.id, experimentId: ev.experimentId, retestId: ev.retestId,
@@ -743,6 +778,7 @@ export class ExperimentsService {
         queryDeltaCount: ev._count?.queryDeltas ?? null,
       } : {}),
       ...(options.reused ? { reused: true } : {}),
+      staleQueryScope: options.staleQueryScope ?? false,
     };
   }
 

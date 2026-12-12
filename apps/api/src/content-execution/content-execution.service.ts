@@ -46,6 +46,27 @@ function isHttpUrlWithHost(raw: string): boolean {
 }
 
 /**
+ * 回执链接比对用的规范形式；无法解析或非 http(s) 时返回 null（视为不匹配）。
+ * 只抹平不会指向另一篇内容的写法差异：协议与主机大小写、默认端口（由 URL 解析完成）、
+ * 片段（#…，不发送给服务器）、非根路径的单个末尾斜杠。
+ * 协议 http/https、子域名（含 www）、路径大小写与查询串保持原样：它们在部分平台上标识不同内容
+ * （如微信文章的 __biz/mid/idx 在查询串里）。
+ */
+function normalizeReceiptUrl(raw: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || !url.hostname || url.username || url.password) {
+    return null;
+  }
+  const path = url.pathname.length > 1 && url.pathname.endsWith("/") ? url.pathname.slice(0, -1) : url.pathname;
+  return `${url.protocol}//${url.host}${path}${url.search}`;
+}
+
+/**
  * 内容执行领域服务（M9 / PHASE 2-16）。
  *
  * 关键不变量（强制，测试覆盖）：
@@ -2033,6 +2054,48 @@ export class ContentExecutionService implements OnModuleDestroy {
    * 解析并严格校验对外真实发布时间 (actualPublishedAt)
    * 必须是有明确时区的有效 ISO 字符串，日历有效，且不得晚于服务器当前时间
    */
+  /**
+   * PLATFORM_CONFIRMED 只能来自真实平台连接器的成功回执（publisher=real），
+   * 且提交的每个标识（canonicalUrl / externalAssetId）都必须由同一条回执记录并一致。
+   * Mock 发布（publisher=mock）与人工辅助回填（publisher=manual_assisted）都不是平台回执。
+   * 返回匹配的回执；资产应落库回执记录的标识，而不是提交的写法。
+   */
+  private matchPlatformReceipt<T extends { status: string; publisher: string; externalId: string | null; externalUrl: string | null }>(
+    attempts: T[],
+    submitted: { canonicalUrl?: string | null; externalAssetId?: string | null },
+  ): T {
+    const looksFake = (value: string | null) => {
+      const v = (value ?? "").toLowerCase();
+      return v.includes("mock") || v.includes("fake") || v.includes("localhost");
+    };
+    const receipts = attempts.filter(
+      (a) => a.status === "PUBLISHED" && a.publisher === "real" && !looksFake(a.externalId) && !looksFake(a.externalUrl),
+    );
+    if (receipts.length === 0) {
+      throw new BadRequestException(
+        "缺少真实平台连接器的发布回执（Mock 发布与人工辅助回填都不是平台回执），无法标记为 PLATFORM_CONFIRMED",
+      );
+    }
+    const url = submitted.canonicalUrl?.trim() || null;
+    const id = submitted.externalAssetId?.trim() || null;
+    const matches = (r: T) => {
+      if (url) {
+        const normalized = normalizeReceiptUrl(url);
+        if (!r.externalUrl || !normalized || normalized !== normalizeReceiptUrl(r.externalUrl)) return false;
+      }
+      if (id && (!r.externalId || r.externalId.trim() !== id)) return false;
+      return Boolean(url || id);
+    };
+    const receipt = receipts.find(matches);
+    if (!receipt) {
+      const recorded = receipts.map((r) => `url=${r.externalUrl ?? "(未记录)"} id=${r.externalId ?? "(未记录)"}`).join("; ");
+      throw new BadRequestException(
+        `提交的链接/平台 ID 与真实平台回执不一致或回执未记录该标识，无法标记为 PLATFORM_CONFIRMED（回执：${recorded}）`,
+      );
+    }
+    return receipt;
+  }
+
   private validateAndParseActualPublishedAt(
     rawTime?: string | null,
     serverNow: Date = new Date(),
@@ -2094,13 +2157,11 @@ export class ContentExecutionService implements OnModuleDestroy {
       dto.verificationNote,
     );
 
-    // 平台确认防伪造：若声明 PLATFORM_CONFIRMED，必须有成功发布的 Attempt 或状态
-    if (dto.verificationStatus === "PLATFORM_CONFIRMED") {
-      const hasSuccessAttempt = pub.attempts.some((a) => a.status === "PUBLISHED");
-      if (!hasSuccessAttempt && pub.status !== "PUBLISHED") {
-        throw new BadRequestException("缺少有效的发布成功执行状态，无法标记为 PLATFORM_CONFIRMED");
-      }
-    }
+    const receipt = dto.verificationStatus === "PLATFORM_CONFIRMED"
+      ? this.matchPlatformReceipt(pub.attempts, dto)
+      : null;
+    const canonicalUrl = receipt ? receipt.externalUrl : dto.canonicalUrl ?? null;
+    const externalAssetId = receipt ? receipt.externalId : dto.externalAssetId ?? null;
 
     // 幂等防护：同 idempotencyKey 或完全相同的 (publicationId, canonicalUrl / externalAssetId)
     if (dto.idempotencyKey) {
@@ -2114,13 +2175,13 @@ export class ContentExecutionService implements OnModuleDestroy {
       if (existing) {
         return existing;
       }
-    } else if (dto.canonicalUrl || dto.externalAssetId) {
+    } else if (canonicalUrl || externalAssetId) {
       const existing = await this.db.client.publishedAsset.findFirst({
         where: {
           projectId: pub.projectId,
           publicationId: pub.id,
-          ...(dto.canonicalUrl ? { canonicalUrl: dto.canonicalUrl } : {}),
-          ...(dto.externalAssetId ? { externalAssetId: dto.externalAssetId } : {}),
+          ...(canonicalUrl ? { canonicalUrl } : {}),
+          ...(externalAssetId ? { externalAssetId } : {}),
         },
       });
       if (existing) {
@@ -2179,11 +2240,11 @@ export class ContentExecutionService implements OnModuleDestroy {
         draftId: pub.draftId,
         revisionId: pub.revisionId,
         publicationId: pub.id,
-        publicationAttemptId: latestAttempt?.id ?? null,
+        publicationAttemptId: (receipt ?? latestAttempt)?.id ?? null,
         platform: pub.channel,
         title: dto.title || pub.title || pub.draft.title || "Untitled Asset",
-        canonicalUrl: dto.canonicalUrl ?? null,
-        externalAssetId: dto.externalAssetId ?? null,
+        canonicalUrl,
+        externalAssetId,
         verificationStatus: dto.verificationStatus,
         sourceType: dto.sourceType || (dto.verificationStatus === "MANUAL_VERIFIED" ? "MANUAL_VERIFIED" : "PLATFORM_PUBLISH"),
         verificationNote: dto.verificationNote ?? null,
@@ -2301,30 +2362,18 @@ export class ContentExecutionService implements OnModuleDestroy {
     );
 
     // 手工录入禁止伪造 PLATFORM_CONFIRMED
+    let receipt: { id: string; externalId: string | null; externalUrl: string | null } | null = null;
     if (dto.verificationStatus === "PLATFORM_CONFIRMED") {
       if (!dto.publicationId) {
         throw new BadRequestException("手工录入资产尚未对接外部平台真实回执，不能直接标记为 PLATFORM_CONFIRMED");
       }
-      const pub = await this.db.client.publication.findUnique({
-        where: { id: dto.publicationId },
-        include: { attempts: true },
+      const attempts = await this.db.client.publicationAttempt.findMany({
+        where: { publicationId: dto.publicationId },
       });
-      const successfulAttempt = pub?.attempts.find((a) => a.status === "PUBLISHED");
-      if (!successfulAttempt || successfulAttempt.publisher === "mock") {
-        throw new BadRequestException("缺少有效的平台发布回执（Mock 无法作为真实平台回执），无法标记为 PLATFORM_CONFIRMED");
-      }
-      const attemptExtId = (successfulAttempt.externalId ?? "").toLowerCase();
-      const attemptExtUrl = (successfulAttempt.externalUrl ?? "").toLowerCase();
-      if (
-        attemptExtId.includes("mock") ||
-        attemptExtId.includes("fake") ||
-        attemptExtUrl.includes("mock") ||
-        attemptExtUrl.includes("fake") ||
-        attemptExtUrl.includes("localhost")
-      ) {
-        throw new BadRequestException("平台发布回执为 Mock/Fake 测试数据，无法标记为 PLATFORM_CONFIRMED");
-      }
+      receipt = this.matchPlatformReceipt(attempts, dto);
     }
+    const canonicalUrl = receipt ? receipt.externalUrl : dto.canonicalUrl ?? null;
+    const externalAssetId = receipt ? receipt.externalId : dto.externalAssetId ?? null;
 
     // 幂等防护
     if (dto.idempotencyKey) {
@@ -2334,14 +2383,14 @@ export class ContentExecutionService implements OnModuleDestroy {
       if (existing) return existing;
     }
 
-    if (dto.canonicalUrl || dto.externalAssetId) {
+    if (canonicalUrl || externalAssetId) {
       const duplicate = await this.db.client.publishedAsset.findFirst({
         where: {
           projectId,
           revisionId: rev.id,
           platform: dto.platform,
-          ...(dto.canonicalUrl ? { canonicalUrl: dto.canonicalUrl } : {}),
-          ...(dto.externalAssetId ? { externalAssetId: dto.externalAssetId } : {}),
+          ...(canonicalUrl ? { canonicalUrl } : {}),
+          ...(externalAssetId ? { externalAssetId } : {}),
         },
       });
       if (duplicate) return duplicate;
@@ -2381,11 +2430,11 @@ export class ContentExecutionService implements OnModuleDestroy {
         draftId: draft.id,
         revisionId: rev.id,
         publicationId: dto.publicationId ?? null,
-        publicationAttemptId: null,
+        publicationAttemptId: receipt?.id ?? null,
         platform: dto.platform,
         title: dto.title,
-        canonicalUrl: dto.canonicalUrl ?? null,
-        externalAssetId: dto.externalAssetId ?? null,
+        canonicalUrl,
+        externalAssetId,
         verificationStatus: dto.verificationStatus,
         sourceType: dto.sourceType || "MANUAL_VERIFIED",
         verificationNote: dto.verificationNote ?? null,

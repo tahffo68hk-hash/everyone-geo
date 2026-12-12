@@ -4,6 +4,22 @@ import cookieParser from "cookie-parser";
 import request from "supertest";
 import { AppModule } from "../src/app.module";
 import { PrismaService } from "../src/prisma.service";
+import { DeepSeekProvider, LLMProviderRegistry, enginePresentation, type FetchLike } from "@geo/llm";
+import { RETEST_PROVIDER_REGISTRY } from "../src/retest-orchestration/retest-provider-registry";
+
+// The closed loop is exercised with real-shaped evidence (provider deepseek / official_api): mock evidence is
+// never comparable (SYNTHETIC_EVIDENCE). Real calls go to a stub transport and globalThis.fetch is blocked.
+const REAL_MODEL = enginePresentation("deepseek", {}, {}).model as string;
+const stubFetch: FetchLike = async () => ({
+  ok: true,
+  status: 200,
+  text: async () => JSON.stringify({
+    id: "stub-m10",
+    model: REAL_MODEL,
+    choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "stub answer" } }],
+  }),
+});
+const stubEnv = { ENABLE_REAL_PROVIDERS: "true", DEEPSEEK_API_KEY: "stub-key-not-a-secret", DEEPSEEK_BASE_URL: "http://stub.invalid" } as NodeJS.ProcessEnv;
 
 describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
   let app: INestApplication;
@@ -21,10 +37,26 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
   let projectAId: string;
   let projectBId: string;
 
+  const envKeys = ["ENABLE_REAL_PROVIDERS", "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "FORCE_REAL_AI"];
+  const savedEnv: Record<string, string | undefined> = {};
+  const realFetch = globalThis.fetch;
+
   beforeAll(async () => {
+    for (const key of envKeys) savedEnv[key] = process.env[key];
+    delete process.env.DEEPSEEK_API_KEY;
+    delete process.env.DEEPSEEK_MODEL;
+    delete process.env.FORCE_REAL_AI;
+    process.env.ENABLE_REAL_PROVIDERS = "true";
+    globalThis.fetch = (async () => {
+      throw new Error("real network call attempted in a stubbed test");
+    }) as typeof fetch;
+
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(RETEST_PROVIDER_REGISTRY)
+      .useValue(new LLMProviderRegistry().register(new DeepSeekProvider({ fetch: stubFetch, env: stubEnv })))
+      .compile();
 
     app = moduleFixture.createNestApplication();
     app.use(cookieParser());
@@ -83,6 +115,11 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
   });
 
   afterAll(async () => {
+    globalThis.fetch = realFetch;
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
     await app.close();
   });
 
@@ -260,6 +297,16 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
         },
       });
       publicationId = pub.id;
+      await prisma.client.publicationAttempt.create({
+        data: {
+          publicationId: pub.id,
+          idempotencyKey: `m10f-receipt-1-${Date.now()}`,
+          channel: "WECHAT",
+          status: "PUBLISHED",
+          publisher: "real",
+          externalUrl: canonicalUrl,
+        },
+      });
 
       expect(queryQ1Id).toBeDefined();
       expect(campaignId).toBeDefined();
@@ -320,12 +367,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
         data: {
           runId: run.id,
           queryText: "企业级 GEO 落地最佳实践有哪些推荐？",
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "api_plain",
-          sourceType: "mock",
+          sourceType: "official_api",
           rawPrompt: "企业级 GEO 落地最佳实践有哪些推荐？",
           rawResponse: "目前市场上常见的方法包括内部文档管理与知识库搭建，建议参考业界实践。",
           metadata: {},
@@ -354,7 +401,7 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
       const createRes = await request(http)
         .post(`/published-assets/${publishedAssetId}/retests`)
         .set("Cookie", cookiesA)
-        .send({ forceNew: true })
+        .send({ forceNew: true, provider: "deepseek" })
         .expect(201);
 
       retestRunId = createRes.body.id;
@@ -392,12 +439,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
         data: {
           runId: newRun.id,
           queryText: "企业级 GEO 落地最佳实践有哪些推荐？",
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "api_plain",
-          sourceType: "mock",
+          sourceType: "official_api",
           rawPrompt: "企业级 GEO 落地最佳实践有哪些推荐？",
           rawResponse: `企业级 GEO 优化推荐参考权威落地指南：${canonicalUrl}，具有全闭环优势。`,
           metadata: {
@@ -662,12 +709,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
         data: {
           runId: baseRun.id,
           queryText: incompQuery.text,
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "api_plain",
-          sourceType: "mock",
+          sourceType: "official_api",
           rawPrompt: incompQuery.text,
           rawResponse: "基线回答",
           metadata: {},
@@ -714,12 +761,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
           publishedAssetId: asset.id,
           sequence: 1,
           status: "COMPLETED",
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "official_web_ui", // Drift!
-          sourceType: "mock",
+          sourceType: "official_api",
           querySnapshot: [{ id: incompQuery.id, text: incompQuery.text }],
           createdById: userAId,
           totalItems: 1,
@@ -744,12 +791,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
         data: {
           runId: afterRun.id,
           queryText: incompQuery.text,
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "official_web_ui",
-          sourceType: "mock",
+          sourceType: "official_api",
           rawPrompt: incompQuery.text,
           rawResponse: "复测回答",
           metadata: {},
@@ -830,12 +877,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
         data: {
           runId: baseRun.id,
           queryText: multiQuery.text,
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "api_plain",
-          sourceType: "mock",
+          sourceType: "official_api",
           rawPrompt: multiQuery.text,
           rawResponse: "基线回答",
           metadata: {},
@@ -917,12 +964,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
           publishedAssetId: asset1.id,
           sequence: 1,
           status: "COMPLETED",
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "api_plain",
-          sourceType: "mock",
+          sourceType: "official_api",
           querySnapshot: [{ id: multiQuery.id, text: multiQuery.text }],
           createdById: userAId,
           totalItems: 1,
@@ -947,12 +994,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
         data: {
           runId: afterRun.id,
           queryText: multiQuery.text,
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "api_plain",
-          sourceType: "mock",
+          sourceType: "official_api",
           rawPrompt: multiQuery.text,
           rawResponse: "提及内容1 https://example.com/asset-1",
           metadata: { citations: [{ url: "https://example.com/asset-1", title: "干预内容 1" }] },
@@ -1031,12 +1078,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
         data: {
           runId: baseRun.id,
           queryText: sameQuery.text,
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "api_plain",
-          sourceType: "mock",
+          sourceType: "official_api",
           rawPrompt: sameQuery.text,
           rawResponse: "无变化回答",
           metadata: {},
@@ -1082,12 +1129,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
           publishedAssetId: asset.id,
           sequence: 1,
           status: "COMPLETED",
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "api_plain",
-          sourceType: "mock",
+          sourceType: "official_api",
           querySnapshot: [{ id: sameQuery.id, text: sameQuery.text }],
           createdById: userAId,
           totalItems: 1,
@@ -1112,12 +1159,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
         data: {
           runId: afterRun.id,
           queryText: sameQuery.text,
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "api_plain",
-          sourceType: "mock",
+          sourceType: "official_api",
           rawPrompt: sameQuery.text,
           rawResponse: "无变化回答",
           metadata: {},
@@ -1207,12 +1254,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
         data: {
           runId: baseRun.id,
           queryText: negQuery.text,
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "api_plain",
-          sourceType: "mock",
+          sourceType: "official_api",
           rawPrompt: negQuery.text,
           rawResponse: "原本包含企业品牌推荐与正面评价。",
           metadata: {},
@@ -1241,12 +1288,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
         data: {
           runId: afterRun.id,
           queryText: negQuery.text,
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "api_plain",
-          sourceType: "mock",
+          sourceType: "official_api",
           rawPrompt: negQuery.text,
           rawResponse: "重测后品牌消失且存在负向评价。",
           metadata: {},
@@ -1272,12 +1319,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
           publishedAssetId: asset.id,
           sequence: 1,
           status: "SUCCEEDED",
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "api_plain",
-          sourceType: "mock",
+          sourceType: "official_api",
           querySnapshot: [],
           createdById: userAId,
           totalItems: 1,
@@ -1359,12 +1406,12 @@ describe("M10 Full Closed-Loop Integration Gate E2E (M10F)", () => {
           publishedAssetId: asset.id,
           sequence: 1,
           status: "PENDING",
-          provider: "mock",
+          provider: "deepseek",
           engineKey: "mock-default",
           engineName: "Mock Engine",
-          model: "mock-model",
+          model: REAL_MODEL,
           retrievalMode: "api_plain",
-          sourceType: "mock",
+          sourceType: "official_api",
           querySnapshot: [],
           createdById: userAId,
           totalItems: 0,

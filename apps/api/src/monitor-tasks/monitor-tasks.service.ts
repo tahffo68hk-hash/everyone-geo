@@ -56,25 +56,8 @@ export class MonitorTasksService implements OnModuleDestroy {
     }
     const incomingHash = payloadHash(canonicalMonitorPayload(dto));
     if (idempotencyKey) {
-      const existing = await this.db.client.monitorTask.findFirst({
-        where: {
-          projectId: dto.projectId,
-          organization: { members: { some: { userId } } },
-          metadata: { path: ['idempotencyKey'], equals: idempotencyKey },
-        },
-        include: { runs: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
-      });
-      if (existing) {
-        const decision = decideIdempotentReplay(readPayloadHash(existing.metadata), incomingHash);
-        if (decision === 'conflict') {
-          throw new ConflictException('相同 Idempotency-Key 已用于不同的监测参数');
-        }
-        console.log(JSON.stringify({
-          event: 'monitor_task_idempotent_replay', taskId: existing.id, status: existing.status,
-          idempotencyKeyPresent: true, duration: Date.now() - started,
-        }));
-        return { ...this.present(existing), idempotencyReplay: true };
-      }
+      const replay = await this.replayExisting(userId, dto.projectId, idempotencyKey, incomingHash, started, false);
+      if (replay) return replay;
     }
     const project = await this.tenant.assertUserInProject(userId, dto.projectId);
     // R2 修复（#3）：与 options 一致，以 BenchmarkQuery.enabled && !archived 为"可用"判定。
@@ -107,17 +90,29 @@ export class MonitorTasksService implements OnModuleDestroy {
     if (realRuns > cap) {
       throw new BadRequestException(`真实 Provider 单任务运行数上限为 ${cap} 次，本次将产生 ${realRuns} 次真实调用。请减少查询或真实引擎数量后重试。`);
     }
-    const task = await this.db.client.$transaction(async (tx) => {
-      return tx.monitorTask.create({
-        data: {
-          organizationId: project.organizationId, projectId: project.id,
-          totalRuns: dto.queryIds.length * dto.engineIds.length,
-          metadata: idempotencyKey ? monitorTaskMetadata(idempotencyKey, dto) : undefined,
-          runs: { create: dto.queryIds.flatMap(queryId => dto.engineIds.map(engineId => ({ queryId, engineId }))) },
-        },
-        include: { runs: true },
+    let task;
+    try {
+      task = await this.db.client.$transaction(async (tx) => {
+        return tx.monitorTask.create({
+          data: {
+            organizationId: project.organizationId, projectId: project.id,
+            totalRuns: dto.queryIds.length * dto.engineIds.length,
+            idempotencyKey: idempotencyKey ?? null,
+            metadata: idempotencyKey ? monitorTaskMetadata(idempotencyKey, dto) : undefined,
+            runs: { create: dto.queryIds.flatMap(queryId => dto.engineIds.map(engineId => ({ queryId, engineId }))) },
+          },
+          include: { runs: true },
+        });
       });
-    });
+    } catch (error) {
+      // A concurrent request with the same key committed first. Postgres blocks the losing insert
+      // until that commit, so the winner is readable here.
+      if (idempotencyKey && isUniqueViolation(error)) {
+        const replay = await this.replayExisting(userId, project.id, idempotencyKey, incomingHash, started, true);
+        if (replay) return replay;
+      }
+      throw error;
+    }
     console.log(JSON.stringify({
       event: 'monitor_task_created', taskId: task.id, status: task.status, totalRuns: task.totalRuns,
       idempotencyKeyPresent: Boolean(idempotencyKey), duration: Date.now() - started,
@@ -126,6 +121,25 @@ export class MonitorTasksService implements OnModuleDestroy {
     // process crashes / Redis outages; HTTP never waits for execution or Redis.
     this.kickDispatch();
     return { ...this.present(task), idempotencyReplay: false };
+  }
+
+  private async replayExisting(
+    userId: string, projectId: string, idempotencyKey: string, incomingHash: string, started: number, concurrent: boolean,
+  ) {
+    const existing = await this.db.client.monitorTask.findFirst({
+      where: { projectId, idempotencyKey, organization: { members: { some: { userId } } } },
+      include: { runs: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
+    });
+    if (!existing) return null;
+    const decision = decideIdempotentReplay(readPayloadHash(existing.metadata), incomingHash);
+    if (decision === 'conflict') {
+      throw new ConflictException('相同 Idempotency-Key 已用于不同的监测参数');
+    }
+    console.log(JSON.stringify({
+      event: 'monitor_task_idempotent_replay', taskId: existing.id, status: existing.status,
+      idempotencyKeyPresent: true, concurrentDuplicate: concurrent, duration: Date.now() - started,
+    }));
+    return { ...this.present(existing), idempotencyReplay: true };
   }
 
   async get(userId: string, id: string) {
@@ -168,4 +182,8 @@ export class MonitorTasksService implements OnModuleDestroy {
     await this.dispatching;
     await this.queue?.close();
   }
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === 'P2002';
 }

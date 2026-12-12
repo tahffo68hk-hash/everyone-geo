@@ -230,7 +230,7 @@ describe("M10B GEO Retest Orchestration E2E", () => {
       data: { organizationId: orgAId, projectId: projectA1Id, totalRuns: 3, status: "SUCCEEDED" },
     });
 
-    // Evidence 1: Pre-pub for Query 1 (Exact Match: mock, api_plain, mock, mock-model)
+    // Evidence 1: Pre-pub for Query 1 (Exact Match: mock, api_plain, mock, geolens-mock — what MockProvider writes)
     const run1 = await prisma.run.create({
       data: { monitorTaskId: baselineTask.id, queryId: query1Id, engineId: engine.id, status: "SUCCEEDED" },
     });
@@ -243,7 +243,9 @@ describe("M10B GEO Retest Orchestration E2E", () => {
         provider: "mock",
         engineKey: "mock-default",
         engineName: "Mock Engine",
-        model: "mock-model",
+        model: "geolens-mock",
+        requestedModel: "geolens-mock",
+        responseModel: "geolens-mock",
         retrievalMode: "api_plain",
         sourceType: "mock",
         metadata: {},
@@ -266,7 +268,9 @@ describe("M10B GEO Retest Orchestration E2E", () => {
         provider: "mock",
         engineKey: "mock-default",
         engineName: "Mock Engine",
-        model: "mock-model",
+        model: "geolens-mock",
+        requestedModel: "geolens-mock",
+        responseModel: "geolens-mock",
         retrievalMode: "official_web_ui", // Different from retest default api_plain!
         sourceType: "mock",
         metadata: {},
@@ -289,7 +293,9 @@ describe("M10B GEO Retest Orchestration E2E", () => {
         provider: "mock",
         engineKey: "mock-default",
         engineName: "Mock Engine",
-        model: "mock-model",
+        model: "geolens-mock",
+        requestedModel: "geolens-mock",
+        responseModel: "geolens-mock",
         retrievalMode: "api_plain",
         sourceType: "mock",
         metadata: {},
@@ -417,6 +423,10 @@ describe("M10B GEO Retest Orchestration E2E", () => {
     const newEv = await prisma.evidence.findUnique({ where: { id: item1.evidenceId } });
     expect(newEv).not.toBeNull();
     expect(newEv!.createdAt.getTime()).toBeGreaterThanOrEqual(publishedDate.getTime());
+    // Mock retest evidence carries the same model identity as MockProvider monitor evidence (M6C).
+    expect(newEv!.requestedModel).toBe("geolens-mock");
+    expect(newEv!.responseModel).toBe("geolens-mock");
+    expect(newEv!.model).toBe("geolens-mock");
   });
 
   // -------------------------------------------------------------------------

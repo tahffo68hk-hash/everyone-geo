@@ -1040,8 +1040,15 @@ export class AiService {
       instructions: dto.instructions,
     });
 
+    // Gate before any cache lookup: a cached result must never let a disallowed provider through.
+    const requestedProvider = dto.provider || "mock";
+    const useReal = requestedProvider !== "mock";
+    if (useReal && requestedProvider !== "auto" && requestedProvider !== "deepseek") {
+      throw new BadRequestException("本次只允许 DeepSeek Flash。其他付费模型已拒绝，未发出请求。");
+    }
+
     if (!dto.force) {
-      const replay = await this.findAdaptationReplay(project.organizationId, draftId, promptVersion, idempotencyKey);
+      const replay = await this.findAdaptationReplay(project.organizationId, draftId, promptVersion, idempotencyKey, useReal);
       if (replay) {
         return this.presentAdaptation({
           draftId,
@@ -1065,9 +1072,6 @@ export class AiService {
       }
     }
 
-    const requestedProvider = dto.provider || "mock";
-    const useReal = requestedProvider !== "mock";
-
     const channelRawResults: Array<Record<string, unknown>> = [];
     let aggregatedInputTokens = 0;
     let aggregatedOutputTokens = 0;
@@ -1075,6 +1079,8 @@ export class AiService {
     let aggregatedCost: number | null = null;
     let maxLatencyMs = 0;
     let lastGenerationId: string | null = null;
+    let latestReplay: { id: string; createdAt: Date; provider: string; model: string } | null = null;
+    let replayedChannels = 0;
     let resolvedProvider = useReal ? "deepseek" : "mock";
     let resolvedModel = useReal ? ADAPTATION_REAL_MODEL : (dto.model || "mock-ai-engine");
 
@@ -1091,10 +1097,14 @@ export class AiService {
 
       // 1. 检查单渠道 Replay 缓存
       if (!dto.force) {
-        const replay = await this.findAdaptationReplay(project.organizationId, draftId, promptVersion, channelIdempotencyKey);
+        const replay = await this.findAdaptationReplay(
+          project.organizationId, draftId, promptVersion, channelIdempotencyKey, useReal,
+        );
         if (replay) {
           const rawList = (replay.outputSnapshot as { channels?: unknown[] } | null)?.channels;
           if (Array.isArray(rawList) && rawList.length > 0) {
+            replayedChannels += 1;
+            if (!latestReplay || replay.createdAt > latestReplay.createdAt) latestReplay = replay;
             channelRawResults.push({
               ...(rawList[0] as Record<string, unknown>),
               channel,
@@ -1136,9 +1146,6 @@ export class AiService {
 
       // 3. 真实调用门禁校验
       if (useReal) {
-        if (requestedProvider !== "auto" && requestedProvider !== "deepseek") {
-          throw new BadRequestException("本次只允许 DeepSeek Flash。其他付费模型已拒绝，未发出请求。");
-        }
         const promptDef = AI_PROMPTS[promptVersion];
         const chBudget = assessAdaptationBudget(promptDef.systemPrompt, promptDef.buildUserPrompt(singleGatewayInput));
         if (!adaptationBudgetAllowsCall(chBudget)) {
@@ -1217,20 +1224,21 @@ export class AiService {
       }
     }
 
+    const fullyReplayed = latestReplay !== null && replayedChannels === channels.length;
     return {
       ...this.presentAdaptation({
         draftId,
         revisionId: revision.id,
         promptVersion,
-        provider: resolvedProvider,
-        model: resolvedModel,
+        provider: fullyReplayed ? latestReplay!.provider : resolvedProvider,
+        model: fullyReplayed ? latestReplay!.model : resolvedModel,
         inputTokens: aggregatedInputTokens || null,
         outputTokens: aggregatedOutputTokens || null,
         totalTokens: aggregatedTotalTokens || null,
         estimatedCost: aggregatedCost,
         latencyMs: maxLatencyMs,
-        generationId: lastGenerationId,
-        replayed: false,
+        generationId: fullyReplayed ? latestReplay!.id : lastGenerationId,
+        replayed: fullyReplayed,
         rawChannels: channelRawResults,
         requestedChannels: channels,
         sourceTitle,
@@ -1244,7 +1252,13 @@ export class AiService {
     };
   }
 
-  private async findAdaptationReplay(organizationId: string, draftId: string, promptVersion: string, idempotencyKey: string) {
+  private async findAdaptationReplay(
+    organizationId: string,
+    draftId: string,
+    promptVersion: string,
+    idempotencyKey: string,
+    real: boolean,
+  ) {
     const rows = await this.prisma.client.aiGeneration.findMany({
       where: {
         organizationId,
@@ -1252,6 +1266,7 @@ export class AiService {
         entityId: draftId,
         status: "SUCCESS",
         promptVersion,
+        provider: real ? { not: "mock" } : "mock",
       },
       orderBy: { createdAt: "desc" },
       take: 20,

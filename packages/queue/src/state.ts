@@ -31,6 +31,22 @@ async function lockTask(tx: Tx, taskId: string): Promise<boolean> {
   return rows.length > 0;
 }
 
+/** Lease timestamps come from PostgreSQL so worker clock skew cannot shorten a lease. */
+async function dbNow(tx: Tx): Promise<Date> {
+  const rows = await tx.$queryRaw<{ now: Date }[]>`SELECT now() AS "now"`;
+  return rows[0].now;
+}
+
+function leaseHeld(run: { status: string; startedAt: Date | null }, leaseMs: number | undefined, now: Date): Date | null {
+  if (run.status !== 'RUNNING' || !leaseMs || !run.startedAt) return null;
+  const retryAt = new Date(run.startedAt.getTime() + leaseMs);
+  return retryAt > now ? retryAt : null;
+}
+
+export async function leaseActive(db: PrismaClient | Tx, run: { status: string; startedAt: Date | null }, leaseMs: number): Promise<boolean> {
+  return leaseHeld(run, leaseMs, await dbNow(db as Tx)) !== null;
+}
+
 async function refreshTask(tx: Tx, taskId: string): Promise<void> {
   const rows = await tx.run.findMany({ where: { monitorTaskId: taskId }, select: { status: true } });
   const progress = aggregateRunStatuses(rows.map(row => row.status));
@@ -48,14 +64,26 @@ export async function markRunQueued(db: PrismaClient, runId: string, taskId: str
   });
 }
 
-/** Every delivery has a new fencing token: an old process can never commit after redelivery. */
-export async function claimRun(db: PrismaClient, runId: string, maxAttempts = 3) {
+export class RunLeaseHeldError extends Error {
+  constructor(public readonly retryAt: Date) { super('RUN_LEASE_HELD'); }
+}
+
+/**
+ * Every delivery has a new fencing token: an old process can never commit after redelivery.
+ * With `leaseMs`, a RUNNING attempt younger than the lease is presumed alive (its provider call is
+ * bounded by the lease), so a redelivery throws RunLeaseHeldError instead of calling the provider again.
+ * `startedAt` and the lease check both use the database clock.
+ */
+export async function claimRun(db: PrismaClient, runId: string, maxAttempts = 3, options: { leaseMs?: number } = {}) {
   const initial = await db.run.findUnique({ where: { id: runId }, select: { monitorTaskId: true } });
   if (!initial) return null;
   return db.$transaction(async tx => {
     if (!await lockTask(tx, initial.monitorTaskId)) return null;
     const run = await tx.run.findUnique({ where: { id: runId }, include: { engine: true, query: true, monitorTask: true } });
     if (!run || isTerminalRun(run.status)) return null;
+    const now = await dbNow(tx);
+    const retryAt = leaseHeld(run, options.leaseMs, now);
+    if (retryAt) throw new RunLeaseHeldError(retryAt);
     if (run.attempt >= maxAttempts) {
       await tx.run.update({ where: { id: runId }, data: {
         status: 'FAILED', completedAt: new Date(), executionToken: null,
@@ -64,7 +92,7 @@ export async function claimRun(db: PrismaClient, runId: string, maxAttempts = 3)
       await refreshTask(tx, initial.monitorTaskId);
       return null;
     }
-    const startedAt = new Date();
+    const startedAt = now;
     const executionToken = randomUUID();
     const claimed = await tx.run.update({ where: { id: runId }, data: {
       status: 'RUNNING', attempt: { increment: 1 }, executionToken, startedAt,
@@ -107,11 +135,13 @@ export async function settleRun(db: PrismaClient, run: Pick<ClaimedRun, 'id' | '
 
 export async function recoverRun(db: PrismaClient, snapshot: {
   id: string; monitorTaskId: string; status: RunStatus; executionToken: string | null;
-}, maxAttempts = 3): Promise<boolean> {
+}, maxAttempts = 3, options: { leaseMs?: number } = {}): Promise<boolean> {
   return db.$transaction(async tx => {
     if (!await lockTask(tx, snapshot.monitorTaskId)) return false;
     const current = await tx.run.findUnique({ where: { id: snapshot.id } });
     if (!current || isTerminalRun(current.status) || current.status !== snapshot.status || current.executionToken !== snapshot.executionToken) return false;
+    // A live attempt whose Redis job was lost or failed still owns the run until its lease ends.
+    if (leaseHeld(current, options.leaseMs, await dbNow(tx))) return false;
     if (current.status !== 'RUNNING' && current.attempt === 0) return false;
     const exhausted = current.attempt >= maxAttempts;
     await tx.run.update({ where: { id: current.id }, data: {
