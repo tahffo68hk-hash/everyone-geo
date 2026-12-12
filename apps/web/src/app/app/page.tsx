@@ -7,12 +7,14 @@ import { useProjectContext } from "@/components/project-context";
 import { PageHeader, MetricCard, StatusBadge, EmptyState, ErrorState, LoadingSkeleton } from "@/components/ui";
 import { ActionList, SetupChecklist, WorkflowRail } from "@/components/productization";
 import { deriveActionItems } from "@/lib/action-center";
+import { overviewBannerText, overviewScoreCaption, rejectedSettledMessage } from "@/lib/report-scope";
 
 type Report = {
   id: string;
   suiteName: string;
   suiteVersion: string;
   generatedAt: string;
+  metricSource?: "demo" | "real" | "mixed" | string;
   summary?: { visibilityRate: number | null; recommendationRate: number | null };
   completion: { partial: boolean; succeededRuns: number; completedRuns: number };
 };
@@ -42,12 +44,14 @@ export default function AppPage() {
   const [latestReportHasDiagnosis, setLatestReportHasDiagnosis] = useState<boolean | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [reportsFailed, setReportsFailed] = useState(false);
 
   useEffect(() => {
     if (!projectId) return;
     const c = new AbortController();
     setLoading(true);
     setError("");
+    setReportsFailed(false);
     Promise.allSettled([
       api<Report[]>(`/projects/${projectId}/reports`, { signal: c.signal }),
       api<{ items: Activity[] }>(`/activity?projectId=${projectId}&page=1&pageSize=5`, { signal: c.signal }),
@@ -56,7 +60,13 @@ export default function AppPage() {
       api<{ items: VerificationSummary[] }>(`/projects/${projectId}/verification-assets`, { signal: c.signal }),
     ])
       .then(async ([r, a, s, d, v]) => {
-        if (r.status === "fulfilled") {
+        const reportsError = rejectedSettledMessage(r, "工作台加载失败");
+        if (reportsError) {
+          if (!c.signal.aborted) {
+            setReportsFailed(true);
+            setError(reportsError);
+          }
+        } else if (r.status === "fulfilled") {
           setReports(r.value);
           const latestReport = r.value[0];
           if (latestReport) {
@@ -156,7 +166,7 @@ export default function AppPage() {
         <LoadingSkeleton rows={5} />
       ) : (
         <>
-          {!latest && (
+          {!latest && !reportsFailed && (
             <Link href={`/app/quick-start?project=${projectId}`} className="group block rounded-xl border border-indigo-200 bg-gradient-to-r from-indigo-50 via-white to-sky-50 p-5 transition hover:border-indigo-300 hover:shadow-sm sm:p-6">
               <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
@@ -180,8 +190,8 @@ export default function AppPage() {
             ]}
           />
           <SetupChecklist steps={setupSteps as unknown as Array<{ id: string; label: string; description: string; complete: boolean; href: string; action: string }>} />
-          {/* 成熟克制的 B2B SaaS 概览 Banner */}
-          <div className="rounded-xl border border-slate-800 bg-slate-900 text-white p-6 sm:p-7 shadow-xs">
+          {/* 报告请求失败时不把空列表显示成“尚未开始监测”。 */}
+          {!reportsFailed && <div className="rounded-xl border border-slate-800 bg-slate-900 text-white p-6 sm:p-7 shadow-xs">
             <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
               <div className="space-y-2 max-w-2xl">
                 {runningTasksCount > 0 ? (
@@ -204,7 +214,7 @@ export default function AppPage() {
                   {currentTarget?.canonicalName ?? project?.name ?? "目标品牌"} 的 AI 搜索可见度看板
                 </h2>
                 <p className="text-slate-400 text-xs sm:text-sm leading-relaxed">
-                  客观呈现多模型实测数据，覆盖品牌曝光、推荐位次与落地资产收录，提供真实可信的优化依据。
+                  {overviewBannerText(latest?.metricSource) ?? "客观呈现多模型实测数据，覆盖品牌曝光、推荐位次与落地资产收录，提供真实可信的优化依据。"}
                 </p>
               </div>
 
@@ -222,15 +232,15 @@ export default function AppPage() {
                     )}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5">
-                    {latest?.summary?.visibilityRate != null ? "基于最新报告实测" : "暂无检测报告"}
+                    {overviewScoreCaption(latest?.metricSource, latest?.summary?.visibilityRate != null)}
                   </div>
                 </div>
               </div>
             </div>
-          </div>
+          </div>}
 
           <div className="metric-grid">
-            <MetricCard
+            {!reportsFailed && <><MetricCard
               label="AI 可见度"
               value={latest ? pct(latest.summary?.visibilityRate) : "尚未开始监测"}
               note={latest ? (visibilityTrend ? "对比上周期报告" : "最近报告 · 暂无对比基期") : "完成一次监测后显示"}
@@ -249,7 +259,7 @@ export default function AppPage() {
               value={latest ? "已生成" : "待运行"}
               note={latest ? new Date(latest.generatedAt).toLocaleDateString("zh-CN") : "暂无监测报告"}
               href={latest ? `/app/reports/${latest.id}` : `/app/benchmark?project=${projectId}`}
-            />
+            /></>}
             <MetricCard
               label="待处理监测任务"
               value={activity.filter((x) => ["PENDING", "QUEUED", "RUNNING", "AWAITING_MANUAL_INPUT"].includes(x.status)).length}

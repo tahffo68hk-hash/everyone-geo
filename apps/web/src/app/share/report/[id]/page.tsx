@@ -3,7 +3,14 @@
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { metricSampleQueryCount } from "@/lib/report-scope";
+import {
+  mentionPositionLabel,
+  metricSampleQueryCount,
+  shareHealthScore,
+  shareOfVoiceBar,
+  shareQueryVerdict,
+  shareSourceNotices,
+} from "@/lib/report-scope";
 
 type Report = {
   id?: string;
@@ -141,23 +148,9 @@ export default function PublicShareReportPage() {
   }
 
   const overall = report.metricsSnapshot.overall;
-  const visibilityRate = overall.visibilityRate ?? 0;
-  const recommendationRate = overall.recommendationRate ?? 0;
-  const avgPos = overall.averageMentionPosition;
   const competitors = report.metricsSnapshot.competitor?.competitors ?? [];
-
-  // 计算综合健康指数 (0-100)
-  const healthScore = Math.min(
-    100,
-    Math.max(
-      0,
-      Math.round(
-        visibilityRate * 50 +
-          recommendationRate * 30 +
-          (avgPos && avgPos > 0 ? Math.max(0, 1 - (avgPos - 1) / 5) * 20 : 0)
-      )
-    )
-  );
+  const healthScore = shareHealthScore(overall);
+  const sourceNotices = shareSourceNotices(report);
 
   const getGrade = (score: number) => {
     if (score >= 80) return { label: "行业领跑", color: "text-emerald-400", bg: "bg-emerald-500/10", border: "border-emerald-500/30" };
@@ -166,7 +159,7 @@ export default function PublicShareReportPage() {
     return { label: "严重截流", color: "text-rose-400", bg: "bg-rose-500/10", border: "border-rose-500/30" };
   };
 
-  const grade = getGrade(healthScore);
+  const grade = healthScore == null ? null : getGrade(healthScore);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 antialiased font-sans selection:bg-indigo-500 selection:text-white">
@@ -208,10 +201,15 @@ export default function PublicShareReportPage() {
               <p className="text-xs text-slate-400 mt-1">
                 生成时间：{new Date(report.generatedAt).toLocaleDateString()} · 评估引擎：{report.engineName}
               </p>
+              {sourceNotices.map(note => (
+                <p key={note} className="mt-2 text-xs text-amber-200">{note}</p>
+              ))}
             </div>
-            <div className={`px-3 py-1 rounded-full text-xs font-semibold border ${grade.bg} ${grade.color} ${grade.border}`}>
-              {grade.label}
-            </div>
+            {grade && (
+              <div className={`px-3 py-1 rounded-full text-xs font-semibold border ${grade.bg} ${grade.color} ${grade.border}`}>
+                {grade.label}
+              </div>
+            )}
           </div>
 
           {/* 综合健康得分大卡片 */}
@@ -220,9 +218,9 @@ export default function PublicShareReportPage() {
               <div className="text-xs text-slate-400 mb-1">AI 可见度综合得分</div>
               <div className="flex items-baseline space-x-2">
                 <span className="text-4xl font-extrabold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-white via-slate-100 to-slate-400">
-                  {healthScore}
+                  {healthScore == null ? "—" : healthScore}
                 </span>
-                <span className="text-xs text-slate-500">/ 100 分</span>
+                <span className="text-xs text-slate-500">{healthScore == null ? "指标不足" : "/ 100 分"}</span>
               </div>
               <p className="text-xs text-slate-400 mt-2">
                 测试问题覆盖：{metricSampleQueryCount(report)} 组有效意图提问
@@ -241,7 +239,7 @@ export default function PublicShareReportPage() {
                 />
                 <path
                   className="text-indigo-500 transition-all duration-1000 ease-out"
-                  strokeDasharray={`${healthScore}, 100`}
+                  strokeDasharray={`${healthScore ?? 0}, 100`}
                   strokeWidth="3.5"
                   strokeLinecap="round"
                   stroke="currentColor"
@@ -250,13 +248,13 @@ export default function PublicShareReportPage() {
                 />
               </svg>
               <div className="absolute text-xs font-bold text-slate-300">
-                {healthScore}%
+                {healthScore == null ? "—" : `${healthScore}%`}
               </div>
             </div>
           </div>
 
-          {/* 主流大模型评测阵列 */}
-          <div className="pt-2">
+          {/* 演示报告没有测量这些模型，不把它们画成一次多模型评测。 */}
+          {report.metricSource === "real" && <div className="pt-2">
             <div className="text-[11px] font-medium text-slate-400 mb-2">主流 AI 模型基准评估矩阵</div>
             <div className="grid grid-cols-4 gap-2 text-center text-xs">
               {[
@@ -282,7 +280,7 @@ export default function PublicShareReportPage() {
                 </div>
               ))}
             </div>
-          </div>
+          </div>}
         </section>
 
         {/* 核心五大指标网格 */}
@@ -291,20 +289,20 @@ export default function PublicShareReportPage() {
           <div className="grid grid-cols-2 gap-3">
             <div className="bg-slate-900/90 rounded-xl p-4 border border-slate-800 shadow-sm">
               <div className="text-xs text-slate-400">AI 自然可见度</div>
-              <div className="text-2xl font-bold mt-1 text-white">{formatPct(visibilityRate)}</div>
+              <div className="text-2xl font-bold mt-1 text-white">{formatPct(overall.visibilityRate)}</div>
               <div className="text-[11px] text-slate-500 mt-1">品牌在有效发现问题中的出现比例</div>
             </div>
 
             <div className="bg-slate-900/90 rounded-xl p-4 border border-slate-800 shadow-sm">
               <div className="text-xs text-slate-400">推荐率 (Recommend)</div>
-              <div className="text-2xl font-bold mt-1 text-white">{formatPct(recommendationRate)}</div>
+              <div className="text-2xl font-bold mt-1 text-white">{formatPct(overall.recommendationRate)}</div>
               <div className="text-[11px] text-slate-500 mt-1">被 AI 推荐的频次占比</div>
             </div>
 
             <div className="bg-slate-900/90 rounded-xl p-4 border border-slate-800 shadow-sm">
               <div className="text-xs text-slate-400">平均推荐位次</div>
               <div className="text-2xl font-bold mt-1 text-white">
-                {avgPos ? `第 ${avgPos.toFixed(1)} 位` : "未入围"}
+                {mentionPositionLabel(overall.averageMentionPosition, overall.visibilityRate)}
               </div>
               <div className="text-[11px] text-slate-500 mt-1">AI 推荐列表中的名次排位</div>
             </div>
@@ -334,19 +332,19 @@ export default function PublicShareReportPage() {
 
             <div className="space-y-3 pt-1">
               {competitors.map((comp) => {
-                const sov = (comp.shareOfVoice ?? 0) * 100;
+                const sov = shareOfVoiceBar(comp.shareOfVoice);
                 return (
                   <div key={comp.canonicalName} className="space-y-1">
                     <div className="flex justify-between text-xs">
                       <span className="font-medium text-slate-200">{comp.canonicalName}</span>
                       <span className="text-slate-400">
-                        {comp.mentionCount} 次提及 · {sov.toFixed(1)}%
+                        {comp.mentionCount} 次提及 · {sov.label}
                       </span>
                     </div>
                     <div className="h-2 w-full bg-slate-950 rounded-full overflow-hidden border border-slate-800">
                       <div
                         className="h-full bg-gradient-to-r from-indigo-500 to-violet-500 rounded-full transition-all duration-500"
-                        style={{ width: `${Math.min(100, Math.max(5, sov))}%` }}
+                        style={{ width: `${sov.widthPercent}%` }}
                       />
                     </div>
                   </div>
@@ -361,12 +359,21 @@ export default function PublicShareReportPage() {
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-white">自然发现问题评测样本 (Top Queries)</h2>
             <span className="text-xs text-slate-500">
-              共 {report.metricsSnapshot.byQuery.length} 个问题
+              共 {report.metricsSnapshot.byQuery.length} 个问题 · 已分析 {metricSampleQueryCount(report)} 个
             </span>
           </div>
 
           <div className="space-y-2.5">
-            {report.metricsSnapshot.byQuery.slice(0, 5).map((q, idx) => (
+            {report.metricsSnapshot.byQuery.slice(0, 5).map((q, idx) => {
+              const verdict = shareQueryVerdict(q);
+              const tone = verdict.tone === "good"
+                ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/30"
+                : verdict.tone === "mentioned"
+                  ? "bg-blue-500/10 text-blue-400 border border-blue-500/30"
+                  : verdict.tone === "absent"
+                    ? "bg-rose-500/10 text-rose-400 border border-rose-500/30"
+                    : "bg-slate-800 text-slate-300 border border-slate-700";
+              return (
               <div
                 key={idx}
                 className="p-3 bg-slate-950/60 rounded-xl border border-slate-800/80 text-xs space-y-1.5"
@@ -375,25 +382,18 @@ export default function PublicShareReportPage() {
                   <span className="font-medium text-slate-200 leading-snug">
                     {q.queryText}
                   </span>
-                  <span
-                    className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-semibold ${
-                      q.recommended
-                        ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/30"
-                        : q.brandMentioned
-                        ? "bg-blue-500/10 text-blue-400 border border-blue-500/30"
-                        : "bg-rose-500/10 text-rose-400 border border-rose-500/30"
-                    }`}
-                  >
-                    {q.recommended ? "推荐品牌" : q.brandMentioned ? "提及品牌" : "未提及"}
+                  <span className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-semibold ${tone}`}>
+                    {verdict.label}
                   </span>
                 </div>
                 <div className="flex items-center space-x-3 text-[11px] text-slate-500">
                   <span>分类：{q.category || "自然选型"}</span>
-                  {q.mentionPosition && <span>位次：第 {q.mentionPosition} 位</span>}
-                  {q.citationCount ? <span>引用源：{q.citationCount} 个</span> : null}
+                  {q.analyzed && q.mentionPosition ? <span>位次：第 {q.mentionPosition} 位</span> : null}
+                  {q.analyzed && q.citationCount ? <span>引用源：{q.citationCount} 个</span> : null}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
 

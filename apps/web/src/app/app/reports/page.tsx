@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { useProjectContext } from "@/components/project-context";
 import { PageHeader, LoadingSkeleton, EmptyState, StatusBadge } from "@/components/ui";
 import { formatMetricSource, formatRunType, formatVersion, friendlyError } from "@/lib/labels";
+import { visibilityBand } from "@/lib/report-scope";
 import { AiActionButton } from "@/components/ai/ai-action-button";
 import { AiGenerationModal } from "@/components/ai/ai-generation-modal";
 import { summarizeAiReport, type AiResponseMeta } from "@/lib/ai-api";
@@ -30,6 +31,7 @@ type ReportRow = {
 };
 
 const percent = (value: number | null | undefined) => (value == null ? "—" : `${(value * 100).toFixed(1)}%`);
+const VISIBILITY_TONE = { high: "text-emerald-600", mid: "text-amber-600", low: "text-rose-600", unknown: "text-slate-400" };
 
 export default function ReportsPage() {
   const router = useRouter();
@@ -211,9 +213,7 @@ export default function ReportsPage() {
                       </span>
                     </td>
                     <td>
-                      <span className={`font-bold tabular-nums text-sm ${
-                        (report.summary?.visibilityRate ?? 0) >= 0.6 ? "text-emerald-600" : (report.summary?.visibilityRate ?? 0) >= 0.3 ? "text-amber-600" : "text-rose-600"
-                      }`}>
+                      <span className={`font-bold tabular-nums text-sm ${VISIBILITY_TONE[visibilityBand(report.summary?.visibilityRate)]}`}>
                         {percent(report.summary?.visibilityRate)}
                       </span>
                     </td>

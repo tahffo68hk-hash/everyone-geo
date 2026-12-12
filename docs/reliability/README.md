@@ -303,9 +303,19 @@ The previous fix changed how new diagnoses are computed. Three places still show
 Regression tests:
 - `diagnosis.e2e-spec.ts` simulates a pre-fix row (marker removed, old summary text), then checks that the POST regenerates it with the report's counts, that a second POST reuses the new row, that the old row is flagged, and that a marker-less row for an unaffected report is still reused.
 - `experiments.e2e-spec.ts` adds a brand-naming CUSTOM question to the shared fixture and checks the tallies, deltas and stale flag.
-- `apps/web/scripts/report-scope.test.mjs` covers the share-page count. The web package's own tests are not part of CI.
+- `apps/web/scripts/report-scope.test.mjs` covers the share-page count. The web package's offline tests now run in CI.
 
 Checked with nothing to fix: the overview cards read the report summary, and opportunities only use diagnosis evidence links. Content strategy, content execution and the AI context take an explicit diagnosis ID and never pick a "latest" one. There is no separate report export; the public report returns the frozen snapshot.
+
+## The web app showed demo data and missing numbers as real results (fixed)
+
+The report detail page already labels `metricSource` and prints "—" for a missing rate. Three other screens did not.
+
+- The overview called every latest report "基于最新报告实测" (measured from the latest report), including `metricSource: "demo"`. A failed report-list request was also shown as "尚未开始监测" (monitoring has not started), because `Promise.allSettled` never rejects.
+- The public share page turned a missing visibility or recommendation rate into 0 and the grade "严重截流" (severe loss). An unanalyzed question was badged "未提及" (not mentioned). A competitor share the report could not compute (`null`) was drawn as 0.0% with a 5% bar. A demo report still showed a grid of real model names.
+- The report list colored a missing visibility rate with the same red as a measured 0%.
+
+The display rules live in `apps/web/src/lib/report-scope.ts` and are covered by `apps/web/scripts/report-scope.test.mjs`. That file, and the rest of the web package's offline tests, now run in CI. `scripts/check-ui-zh.mjs` is not in CI: it already fails on the existing label "Provider" in the quick-start page. The smoke and Playwright scripts need a running web server.
 
 ## Structured logs
 
