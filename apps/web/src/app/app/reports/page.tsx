@@ -7,7 +7,7 @@ import { api } from "@/lib/api";
 import { useProjectContext } from "@/components/project-context";
 import { PageHeader, LoadingSkeleton, EmptyState, StatusBadge } from "@/components/ui";
 import { formatMetricSource, formatRunType, formatVersion, friendlyError } from "@/lib/labels";
-import { visibilityBand } from "@/lib/report-scope";
+import { reportSuccessLabel, visibilityBand } from "@/lib/report-scope";
 import { AiActionButton } from "@/components/ai/ai-action-button";
 import { AiGenerationModal } from "@/components/ai/ai-generation-modal";
 import { summarizeAiReport, type AiResponseMeta } from "@/lib/ai-api";
@@ -25,7 +25,7 @@ type ReportRow = {
   metricSource: "demo" | "real" | "mixed";
   analysisVersion: string;
   competitorSet: { id: string; name: string; version: string } | null;
-  completion: { completedRuns: number; succeededRuns: number; failedRuns: number; analyzedRuns: number; partial: boolean };
+  completion: { plannedRuns?: number | null; completedRuns: number; succeededRuns: number; failedRuns: number; analyzedRuns: number; partial: boolean };
   generatedAt: string;
   summary?: { visibilityRate: number | null };
 };
@@ -219,7 +219,7 @@ export default function ReportsPage() {
                     </td>
                     <td className="whitespace-nowrap">
                       <StatusBadge status={report.completion.partial ? "PARTIAL" : "COMPLETED"} />
-                      <div className="mt-0.5 text-[10px] text-slate-400">成功 {report.completion.succeededRuns}/{report.completion.completedRuns}</div>
+                      <div className="mt-0.5 text-[10px] text-slate-400">{reportSuccessLabel(report.completion)}</div>
                     </td>
                     <td className="whitespace-nowrap text-right">
                       <div className="flex items-center justify-end gap-2">

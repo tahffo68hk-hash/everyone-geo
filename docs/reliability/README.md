@@ -317,6 +317,26 @@ The report detail page already labels `metricSource` and prints "—" for a miss
 
 The display rules live in `apps/web/src/lib/report-scope.ts` and are covered by `apps/web/scripts/report-scope.test.mjs`. That file, and the rest of the web package's offline tests, now run in CI. `scripts/check-ui-zh.mjs` is not in CI: it already fails on the existing label "Provider" in the quick-start page. The smoke and Playwright scripts need a running web server.
 
+## Report completion and dashboard comparisons
+
+### Failed and skipped runs
+
+With one analyzed success and one failure without evidence, a partial report showed two analyzed runs. The old check accepted `undefined` when the evidence row was missing. New reports count a run in `completion.analyzedRuns` only when it succeeded and has an analysis for the selected version. That count includes analyzed brand checks. In the diagnosis fixture, six runs have analyses and four questions contribute to visibility.
+
+The report list divided successes by `completedRuns`, which already counts successes. The comparison warning added failures to that denominator but still missed skipped questions. Both now use the plan frozen in `metricsSnapshot.plannedRuns`. One success and one failure display as 1/2. Two manual submissions and one skip display as 2/3. If an old snapshot lacks a plan, the list shows only the success count and the warning leaves the denominator unknown.
+
+Existing reports retain their original analysis counts. Generating another report for the same run applies the corrected count without changing the original snapshot.
+
+### Dashboard trends
+
+The two newest reports in a project can come from different runs, sources or question sets. A demo baseline of 25% and a real-source report at 35% used to produce a green “↑ 10.0%”. Even equal rates showed an up arrow.
+
+The dashboard checks only the two newest reports. It shows a change when both are complete real-source reports from distinct runs with all successes analyzed, equal sample counts, matching suites and versions, engines, known requested and response models, analysis versions and competitor sets. The list also supplies a fingerprint of the frozen metric questions using their text, category, intent and order. Swapping an enabled question can leave the suite version and count unchanged, so a missing or different fingerprint suppresses the arrow.
+
+Each rate needs a value in both reports. A measured zero counts. A comparable change from 25% to 35% shows as 10.0 percentage points (`10.0pp`). A tie shows “持平” without an arrow. These checks compare report snapshots in creation order, with no claim about the cause of a change.
+
+Local regression fixtures live in `apps/api/test/reports.e2e-spec.ts`, `apps/api/test/manual-measurements.e2e-spec.ts` and `apps/web/scripts/report-scope.test.mjs`.
+
 ## Structured logs
 
 - Worker run lifecycle was already JSON (`taskId`, `runId`, `attempt`, `status`, `error`). Dead-letter events use the same shape.

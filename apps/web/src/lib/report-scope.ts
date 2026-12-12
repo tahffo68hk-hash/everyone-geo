@@ -13,6 +13,68 @@ export function metricSampleQueryCount(report: ReportSampleInput): number {
   return report.completion.analyzedRuns;
 }
 
+export function reportSuccessLabel(completion: {
+  succeededRuns: number;
+  plannedRuns?: number | null;
+}): string {
+  const { succeededRuns, plannedRuns } = completion;
+  return plannedRuns == null ? `成功 ${succeededRuns} 条` : `成功 ${succeededRuns}/${plannedRuns}`;
+}
+
+export type OverviewReport = {
+  id: string;
+  benchmarkRunId: string;
+  suiteName: string;
+  suiteVersion: string;
+  generatedAt: string;
+  metricSource: string;
+  provider: string;
+  engineKey: string;
+  requestedModel: string | null;
+  responseModel: string | null;
+  analysisVersion: string;
+  competitorSet: { id: string; version: string } | null;
+  summary?: { metricQueryFingerprint: string | null; visibilityRate: number | null; recommendationRate: number | null };
+  completion: { partial: boolean; succeededRuns: number; analyzedRuns: number };
+};
+
+// The dashboard has no space for the comparison page's model and sample warnings.
+function isTrendSample(report: OverviewReport): boolean {
+  const { partial, analyzedRuns, succeededRuns } = report.completion;
+  return report.metricSource === "real" && !partial && analyzedRuns > 0 && analyzedRuns === succeededRuns
+    && Boolean(report.requestedModel && report.responseModel && report.summary?.metricQueryFingerprint);
+}
+
+function canShowTrend(a: OverviewReport, b: OverviewReport): boolean {
+  return isTrendSample(a) && isTrendSample(b) && a.benchmarkRunId !== b.benchmarkRunId
+    && a.suiteName === b.suiteName && a.suiteVersion === b.suiteVersion
+    && a.summary?.metricQueryFingerprint === b.summary?.metricQueryFingerprint
+    && a.provider === b.provider && a.engineKey === b.engineKey
+    && a.requestedModel === b.requestedModel && a.responseModel === b.responseModel
+    && a.analysisVersion === b.analysisVersion
+    && a.competitorSet?.id === b.competitorSet?.id && a.competitorSet?.version === b.competitorSet?.version
+    && a.completion.analyzedRuns === b.completion.analyzedRuns;
+}
+
+export function overviewTrend(
+  latest: OverviewReport | undefined,
+  previous: OverviewReport | undefined,
+  metric: "visibilityRate" | "recommendationRate",
+) {
+  if (!latest || !previous || !canShowTrend(latest, previous)) return undefined;
+  const curr = latest.summary?.[metric];
+  const prev = previous.summary?.[metric];
+  if (curr == null || prev == null) return undefined;
+  const diff = (curr - prev) * 100;
+  if (Math.abs(diff) < 0.05) {
+    return { value: "持平", direction: "neutral" as const };
+  }
+  return {
+    value: `${Math.abs(diff).toFixed(1)}pp`,
+    direction: diff > 0 ? ("up" as const) : ("down" as const),
+  };
+}
+
 /** Caption under the overview score. Only a real source may be called a measurement. */
 export function overviewScoreCaption(metricSource: string | null | undefined, hasRate: boolean): string {
   if (!hasRate) return "暂无检测报告";

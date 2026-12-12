@@ -244,6 +244,7 @@ describe("M8C-R0 Manual Verified Measurement e2e", () => {
     const report = await owner.post(`/benchmark-runs/${ids.manualRunId}/reports`).send({ analysisVersion: M4 }).expect(201);
     expect(report.body.metricSource).toBe("real");
     expect(report.body.completion.partial).toBe(true); // 2/3 submitted（1 skipped）
+    expect(report.body.completion.analyzedRuns).toBe(2);
     ids.reportId = report.body.id;
 
     // M7A → M7B → M7C
@@ -274,5 +275,15 @@ describe("M8C-R0 Manual Verified Measurement e2e", () => {
     // runs 全程未进入 queue：无 QUEUED/RUNNING 残留，全部 AWAITING→SUCCEEDED
     const rows = await prisma.run.findMany({ where: { monitorTask: { benchmarkRun: { id: demo.body.id } } } });
     expect(rows.every(r => r.status === "SUCCEEDED")).toBe(true);
+    ids.demoRunId = demo.body.id;
+  });
+
+  it("跳过的人工问题仍计入报告列表和对比提示的计划总数", async () => {
+    const { body: full } = await owner.post(`/benchmark-runs/${ids.demoRunId}/reports`).send({ analysisVersion: M4 }).expect(201);
+    const { body: comparison } = await owner.post("/reports/compare").send({ reportAId: ids.reportId, reportBId: full.id }).expect(201);
+    expect(comparison.warnings).toContainEqual(expect.stringContaining("报告 A 2/3 · 报告 B 3/3"));
+    const { body: list } = await owner.get(`/projects/${ids.projectA}/reports`).expect(200);
+    const partial = list.find((row: { id: string }) => row.id === ids.reportId);
+    expect(partial.completion).toMatchObject({ plannedRuns: 3, succeededRuns: 2, failedRuns: 0, analyzedRuns: 2 });
   });
 });

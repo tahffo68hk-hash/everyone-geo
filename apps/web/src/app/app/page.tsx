@@ -7,17 +7,9 @@ import { useProjectContext } from "@/components/project-context";
 import { PageHeader, MetricCard, StatusBadge, EmptyState, ErrorState, LoadingSkeleton } from "@/components/ui";
 import { ActionList, SetupChecklist, WorkflowRail } from "@/components/productization";
 import { deriveActionItems } from "@/lib/action-center";
-import { overviewBannerText, overviewScoreCaption, rejectedSettledMessage } from "@/lib/report-scope";
-
-type Report = {
-  id: string;
-  suiteName: string;
-  suiteVersion: string;
-  generatedAt: string;
-  metricSource?: "demo" | "real" | "mixed" | string;
-  summary?: { visibilityRate: number | null; recommendationRate: number | null };
-  completion: { partial: boolean; succeededRuns: number; completedRuns: number };
-};
+import {
+  overviewBannerText, overviewScoreCaption, overviewTrend, rejectedSettledMessage, type OverviewReport,
+} from "@/lib/report-scope";
 
 type Activity = {
   id: string;
@@ -36,7 +28,7 @@ const pct = (v: number | null | undefined) => (v == null ? "—" : `${(v * 100).
 
 export default function AppPage() {
   const { projectId, project, target, target: currentTarget, loading: contextLoading } = useProjectContext();
-  const [reports, setReports] = useState<Report[]>([]);
+  const [reports, setReports] = useState<OverviewReport[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
   const [suites, setSuites] = useState<SuiteSummary[]>([]);
   const [drafts, setDrafts] = useState<DraftSummary[]>([]);
@@ -53,7 +45,7 @@ export default function AppPage() {
     setError("");
     setReportsFailed(false);
     Promise.allSettled([
-      api<Report[]>(`/projects/${projectId}/reports`, { signal: c.signal }),
+      api<OverviewReport[]>(`/projects/${projectId}/reports`, { signal: c.signal }),
       api<{ items: Activity[] }>(`/activity?projectId=${projectId}&page=1&pageSize=5`, { signal: c.signal }),
       api<SuiteSummary[]>(`/projects/${projectId}/benchmark-suites`, { signal: c.signal }),
       api<DraftSummary[]>(`/projects/${projectId}/content-drafts`, { signal: c.signal }),
@@ -105,21 +97,8 @@ export default function AppPage() {
   const latest = reports[0];
   const previous = reports[1];
 
-  const calculateTrend = (curr?: number | null, prev?: number | null) => {
-    if (curr == null || prev == null) return undefined;
-    const diff = (curr - prev) * 100;
-    if (Math.abs(diff) < 0.05) {
-      return { value: "0.0%", label: "环比持平", direction: "neutral" as const };
-    }
-    return {
-      value: `${Math.abs(diff).toFixed(1)}%`,
-      label: diff > 0 ? "环比上升" : "环比下降",
-      direction: diff > 0 ? ("up" as const) : ("down" as const),
-    };
-  };
-
-  const visibilityTrend = calculateTrend(latest?.summary?.visibilityRate, previous?.summary?.visibilityRate);
-  const recommendationTrend = calculateTrend(latest?.summary?.recommendationRate, previous?.summary?.recommendationRate);
+  const visibilityTrend = overviewTrend(latest, previous, "visibilityRate");
+  const recommendationTrend = overviewTrend(latest, previous, "recommendationRate");
   const runningTasksCount = activity.filter((x) => ["PENDING", "QUEUED", "RUNNING"].includes(x.status)).length;
   const totalQueries = suites.reduce((sum, suite) => sum + (suite.queryCount ?? 0), 0);
   const actionItems = deriveActionItems({
@@ -243,14 +222,14 @@ export default function AppPage() {
             {!reportsFailed && <><MetricCard
               label="AI 可见度"
               value={latest ? pct(latest.summary?.visibilityRate) : "尚未开始监测"}
-              note={latest ? (visibilityTrend ? "对比上周期报告" : "最近报告 · 暂无对比基期") : "完成一次监测后显示"}
+              note={latest ? (visibilityTrend ? "对比上一份报告" : "最近报告 · 暂无可比基期") : "完成一次监测后显示"}
               trend={visibilityTrend}
               href={latest ? `/app/reports/${latest.id}` : `/app/benchmark?project=${projectId}`}
             />
             <MetricCard
               label="核心推荐率"
               value={latest ? pct(latest.summary?.recommendationRate) : "尚未开始监测"}
-              note={latest ? (recommendationTrend ? "对比上周期报告" : "最近报告 · 暂无对比基期") : "完成一次监测后显示"}
+              note={latest ? (recommendationTrend ? "对比上一份报告" : "最近报告 · 暂无可比基期") : "完成一次监测后显示"}
               trend={recommendationTrend}
               href={latest ? `/app/reports/${latest.id}` : `/app/benchmark?project=${projectId}`}
             />
